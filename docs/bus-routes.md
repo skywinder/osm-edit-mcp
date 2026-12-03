@@ -11,7 +11,7 @@ For a read-only first look at the real map, add this entry to an MCP client that
   "mcpServers": {
     "osm-bus": {
       "command": "uvx",
-      "args": ["--from", "osm-edit-mcp==0.7.0", "osm-edit-mcp"],
+      "args": ["--from", "osm-edit-mcp==0.7.1", "osm-edit-mcp"],
       "env": {
         "OSM_TOOL_PROFILE": "full",
         "OSM_WRITE_PROFILE": "safe",
@@ -49,7 +49,20 @@ One illustrative preview with placeholder OSM IDs is shown below. Each actual ID
 }
 ```
 
-### Choose a road at an ambiguous point
+### Review the map in an MCP Apps host
+
+Open the interactive view on `suggest_bus_route_ways`, `suggest_bus_route_stops`,
+`preview_bus_route` or `preview_bus_route_update`. For ambiguous roads, select
+the observation and segment on the map or in the list, then use **Use segment
+and recalculate**. The result shows road order and gaps before and after. For
+stops, select a platform to inspect its OSM ID, role and position. Mark the visits
+you confirmed in travel order, or recalculate with a platform excluded. The
+view lists reviewed `stop_ids` for the route preview. The create and update views
+display the proposed geometry, blockers, and ordered members or exact changes.
+Review stays local to the current view. Only the normal `apply_osm_edit` workflow
+can publish a proposal.
+
+### Choose a road at an ambiguous point using GeoJSON
 
 1. Call `suggest_bus_route_ways` with `include_snap_geojson=true`. Check `ambiguous_point_indices` and inspect `snap_reviews`. Indices start at zero in the original input. The response shows up to 20 points and six nearby segments per point. Each point's `candidate_count` gives the total found. To inspect additional points, pass their indices in `review_point_indices`.
 2. Save `data.snap_review_geojson` as a `.geojson` file and drop it onto the iD map. Click the nearby road segments to read their OSM way IDs, distances from the survey point and mapped travel directions. “Forward” follows the OSM way's node order. The selected segment is the one used for this calculation. Ask the mapper which road the bus actually took.

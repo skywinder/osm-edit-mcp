@@ -119,6 +119,27 @@ async def smoke_test(command: str, *, live_osm_read: bool = False) -> None:
                 initialized = await session.initialize()
                 tools = await session.list_tools()
                 resources = await session.list_resources()
+                bus_uri = "ui://osm-edit/bus-review.html"
+                bus_view = await session.read_resource(bus_uri)
+                if not bus_view.contents or "Bus route review" not in getattr(
+                    bus_view.contents[0], "text", ""
+                ):
+                    raise SystemExit("interactive bus view did not ship")
+                for tool in tools.tools:
+                    if (
+                        tool.name
+                        in {
+                            "suggest_bus_route_ways",
+                            "suggest_bus_route_stops",
+                            "preview_bus_route",
+                            "preview_bus_route_update",
+                        }
+                        and (tool.meta or {}).get("ui", {}).get("resourceUri")
+                        != bus_uri
+                    ):
+                        raise SystemExit(
+                            f"{tool.name} is missing its bus view metadata"
+                        )
                 templates = await session.list_resource_templates()
                 prompts = await session.list_prompts()
                 prompt = await session.get_prompt(
@@ -193,7 +214,8 @@ async def smoke_test(command: str, *, live_osm_read: bool = False) -> None:
                 f"missing={sorted(expected - tool_names)}, extra={sorted(tool_names - expected)}"
             )
         if {str(r.uri) for r in resources.resources} != {
-            "ui://osm-edit/trace-view.html"
+            "ui://osm-edit/trace-view.html",
+            bus_uri,
         }:
             raise SystemExit("installed MCP package has unexpected concrete resources")
         template_uris = {

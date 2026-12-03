@@ -25,6 +25,7 @@ from .transit_data import (
     turn_issues,
 )
 from .transit_geometry import match_stop_candidates, validate_route_geometry
+from .transit_review import BUS_REVIEW_URI
 from .transit_update import (
     BoardingRole,
     preserve_boarding_roles,
@@ -200,9 +201,10 @@ def _geojson(
 
 
 @profile_tool(
+    meta={"ui": {"resourceUri": BUS_REVIEW_URI}},
     annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, openWorldHint=True
-    )
+    ),
 )
 async def preview_bus_route(
     ref: Label,
@@ -263,9 +265,10 @@ async def preview_bus_route(
 
 
 @profile_tool(
+    meta={"ui": {"resourceUri": BUS_REVIEW_URI}},
     annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, openWorldHint=True
-    )
+    ),
 )
 async def preview_bus_route_update(
     relation_id: ObjectId,

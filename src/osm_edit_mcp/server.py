@@ -105,7 +105,18 @@ osm_client = None
 
 
 def main() -> None:
-    """Run the FastMCP server using its default stdio transport."""
+    """Run the MCP server or an explicit local setup command."""
+    args = sys.argv[1:]
+    if args and args[0] == "auth":
+        from .oauth_cli import run as run_auth
+
+        run_auth(args[1:])
+        return
+    if args:
+        from .cli import run
+
+        run(args)
+        return
     setup_logging()
     logger.info("Starting OSM Edit MCP Server...")
     logger.info("Python version: %s", sys.version)

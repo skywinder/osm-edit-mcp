@@ -21,13 +21,13 @@ isolated POI node in the same upload.
 
 Compare up to ten GPX selections in the read-only
 road inspection profile. Inspect distances between traces and keep track of
-the ones you exclude. [GPX comparison guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.7.0/docs/README.md#read-only-road-inspection)
+the ones you exclude. [GPX comparison guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.7.1/docs/README.md#read-only-road-inspection)
 
 To map a bus route, compare nearby road segments in iD, replay the mapper's
 choice and find existing stops in travel order. Compare the independently
 observed return journey, update an existing direction in place, or group
 reviewed directions into a bus route master.
-[Bus mapping guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.7.0/docs/bus-routes.md) · [Dushanbe example](https://github.com/skywinder/osm-edit-mcp/tree/v0.7.0/examples/dushanbe-bus-1)
+[Bus mapping guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.7.1/docs/bus-routes.md) · [Dushanbe example](https://github.com/skywinder/osm-edit-mcp/tree/v0.7.1/examples/dushanbe-bus-1)
 
 For POI edits, the server guides assistants to use specific, verifiable OSM tags
 instead of promotional or redundant descriptions. For example, juice
@@ -102,7 +102,7 @@ authentication status. This enables GPX tools and the review-first workflow on
 the **development sandbox**; it does not log you in or authorize an edit.
 
 **To make edits:** register a development OSM OAuth app and authenticate it with
-the source checkout's `oauth_auth.py --dev` helper, following the
+the packaged `osm-edit-mcp auth --dev` command, following the
 [authentication guide](docs/MCP_CLIENT_SETUP.md#editing-authentication).
 Keep credentials in a private file, not in this JSON or chat. Once the guide's
 private file contains the profile/API settings, replace `env` with only

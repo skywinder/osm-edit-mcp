@@ -139,3 +139,78 @@ async def test_natural_language_parser_never_suggests_unregistered_writes():
     assert "create_place_from_description" not in str(suggestions)
     assert "find_and_update_place" not in str(suggestions)
     assert "delete_place_from_description" not in str(suggestions)
+
+
+@pytest.mark.asyncio
+async def test_area_export_preserves_members_and_reports_incomplete_geometry(
+    monkeypatch,
+):
+    from datetime import datetime, timezone
+
+    elements = [
+        {"type": "node", "id": 1, "lat": 0, "lon": 0, "uid": 42},
+        {"type": "node", "id": 2, "lat": 0, "lon": 1},
+        {"type": "node", "id": 3, "lat": 1, "lon": 1},
+        {"type": "way", "id": 10, "nodes": [1, 2, 3], "version": 2},
+        {"type": "way", "id": 11, "nodes": [1, 3]},
+        {
+            "type": "relation",
+            "id": 20,
+            "tags": {"type": "multipolygon"},
+            "members": [
+                {"type": "way", "ref": 11, "role": "outer"},
+                {"type": "way", "ref": 10, "role": "outer"},
+            ],
+        },
+        {
+            "type": "relation",
+            "id": 21,
+            "tags": {"type": "route"},
+            "members": [
+                {"type": "node", "ref": 1, "role": "platform"},
+                {"type": "way", "ref": 10, "role": ""},
+                {"type": "way", "ref": 999, "role": ""},
+            ],
+        },
+    ]
+
+    async def fake_area(_bbox):
+        return {"success": True, "data": {"elements": elements}}
+
+    monkeypatch.setattr(read_tools, "get_osm_elements_in_area", fake_area)
+    bbox = "0,0,1,1"
+    geojson = (await read_tools.export_osm_data(bbox, "geojson"))["data"]
+    features = geojson["exported_data"]["features"]
+    assert geojson["element_count"] == len(features) == len(elements)
+    assert geojson["incomplete_geometry_count"] == 1
+    assert features[3]["geometry"] == {
+        "type": "LineString",
+        "coordinates": [[0, 0], [1, 0], [1, 1]],
+    }
+    assert features[5]["geometry"]["type"] == "Polygon"
+    assert features[6]["geometry"]["type"] == "GeometryCollection"
+    assert features[6]["properties"]["members"] == elements[6]["members"]
+    assert features[6]["properties"]["geometry_complete"] is False
+
+    xml = (await read_tools.export_osm_data(bbox, "xml"))["data"]["exported_data"]
+    root = ET.fromstring(xml)
+    assert root.find("./node").get("uid") == "42"
+    assert root.find("./way").get("version") == "2"
+    assert [nd.get("ref") for nd in root.findall("./way[@id='10']/nd")] == [
+        "1",
+        "2",
+        "3",
+    ]
+    assert root.find("./relation[@id='21']/member").get("role") == "platform"
+
+    before = datetime.now(timezone.utc)
+    raw = (await read_tools.export_osm_data(bbox, "json", False))["data"][
+        "exported_data"
+    ]
+    assert (
+        before
+        <= datetime.fromisoformat(raw["export_timestamp"])
+        <= datetime.now(timezone.utc)
+    )
+    assert "uid" not in raw["elements"][0]
+    assert "uid" in elements[0]

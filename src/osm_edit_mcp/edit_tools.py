@@ -1,12 +1,13 @@
 """Safe discovery, capability and audit tools for the edit workflow."""
 
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from defusedxml.ElementTree import fromstring as parse_xml
 from mcp.types import ToolAnnotations
 
 from .app import mcp, profile_tool
-from .auth import verify_write_identity
+from .auth import _token_is_expired, verify_write_identity
 from .config import config
 from .http_client import (
     describe_exception,
@@ -15,6 +16,7 @@ from .http_client import (
 )
 from .proposal_store import TRANSIT_ACTIONS
 from .road_verification import verify_stored_road_upload
+from .token_store import load_oauth_token
 from .track_tools import _PROPOSAL_STORE, POI_CREATE_ACTIONS, _verify_diff_results
 from .valhalla import status as valhalla_status
 
@@ -50,6 +52,31 @@ def _tags(element: Any) -> Dict[str, str]:
     }
 
 
+def _host_supports_form() -> bool | None:
+    try:
+        params = mcp.get_context().session.client_params
+    except ValueError:
+        return None
+    if params is None:
+        return None
+    elicitation = params.capabilities.elicitation
+    return elicitation is not None and (
+        elicitation.form is not None or elicitation.url is None
+    )
+
+
+def _is_timestamp(value: Any) -> bool:
+    if type(value) in (int, float):
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return True
+    except ValueError:
+        return False
+
+
 @profile_tool(annotations=READ_ONLY)
 async def get_edit_capabilities() -> Dict[str, Any]:
     """Describe the active safety profile and optional local services."""
@@ -67,9 +94,19 @@ async def get_edit_capabilities() -> Dict[str, Any]:
             "status": "unavailable",
             "error": describe_exception(exc),
         }
+    token = load_oauth_token()
+    expires_at = (token or {}).get("expires_at")
+    authentication["expires_at"] = expires_at if _is_timestamp(expires_at) else None
+    authentication["token_state"] = (
+        "missing"
+        if token is None
+        else "expired" if _token_is_expired(token) else "present"
+    )
     return {
         "success": True,
         "data": {
+            "version": config.mcp_server_version,
+            "tool_profile": config.osm_tool_profile,
             "environment": config.api_environment,
             "api_target": config.current_api_base_url,
             "web_target": config.current_web_base_url,
@@ -78,6 +115,7 @@ async def get_edit_capabilities() -> Dict[str, Any]:
             "production_confirmation": {
                 "required": True,
                 "mechanism": "MCP elicitation bound to proposal SHA-256",
+                "host_form_supported": _host_supports_form(),
             },
             "safe_write_tools": [
                 "preview_bus_route_master",

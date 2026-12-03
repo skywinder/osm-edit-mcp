@@ -25,7 +25,7 @@ from .track_tools import (
     _xy_m,
 )
 from .transit_geometry import _directions
-from .transit_review import snap_review_geojson
+from .transit_review import BUS_REVIEW_URI, snap_review_geojson
 
 SNAP_RADIUS_M = 35.0
 GRID_M = 50.0
@@ -662,12 +662,13 @@ async def _load_highways(
 
 
 @profile_tool(
+    meta={"ui": {"resourceUri": BUS_REVIEW_URI}},
     annotations=ToolAnnotations(
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
         openWorldHint=True,
-    )
+    ),
 )
 async def suggest_bus_route_ways(
     points: Optional[

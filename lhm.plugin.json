@@ -46,6 +46,12 @@
       "uri": "ui://osm-edit/trace-view.html",
       "description": "Interactive display for GPX comparison results",
       "mimeType": "text/html;profile=mcp-app"
+    },
+    {
+      "uri": "ui://osm-edit/bus-review.html",
+      "name": "Interactive bus route review",
+      "description": "Inspect roads, stop platforms and the proposed route relation",
+      "mimeType": "text/html;profile=mcp-app"
     }
   ],
   "tools": [
@@ -3341,6 +3347,11 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://osm-edit/bus-review.html"
+        }
       }
     },
     {
@@ -3699,6 +3710,11 @@
         "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://osm-edit/bus-review.html"
+        }
       }
     },
     {
@@ -3829,6 +3845,11 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://osm-edit/bus-review.html"
+        }
       }
     },
     {
@@ -4084,6 +4105,11 @@
         "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": true
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://osm-edit/bus-review.html"
+        }
       }
     },
     {
@@ -4372,7 +4398,7 @@
       }
     }
   ],
-  "version": "0.7.0",
+  "version": "0.7.1",
   "category": "tools",
   "tags": [
     "mcp",

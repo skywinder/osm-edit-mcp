@@ -7,7 +7,22 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-03
+
+### Added
+
+- Install the OAuth helper as `osm-edit-mcp auth`. Run `osm-edit-mcp doctor`
+  to inspect the selected API, OAuth status and expiration, and local Valhalla.
+  `get_edit_capabilities` also reports whether the connected host advertises
+  form elicitation.
+- Compare GPX traces and review bus surveys in MCP Apps. Inspect ambiguous road
+  segments or stops on the map, recalculate versioned road choices and stop
+  exclusions, and inspect ordered members and tag changes in a route preview.
+
 ### Fixed
+
+- Area exports preserve ways and relations in OSM XML and GeoJSON, identify
+  incomplete GeoJSON geometry, and use the actual export time in JSON.
 
 - Road uploads reach `APPLIED` only after every approved operation has a
   matching OSM diff entry and versioned element readback. An incomplete
@@ -242,7 +257,8 @@ release does not implement them or weaken account/API-bound edit safeguards.
 - Production writes fail closed when the host cannot provide digest-bound
   elicitation.
 
-[Unreleased]: https://github.com/skywinder/osm-edit-mcp/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/skywinder/osm-edit-mcp/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/skywinder/osm-edit-mcp/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/skywinder/osm-edit-mcp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/skywinder/osm-edit-mcp/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/skywinder/osm-edit-mcp/compare/v0.4.2...v0.5.0

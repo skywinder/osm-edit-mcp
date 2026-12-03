@@ -107,15 +107,19 @@ Point each host entry at its file with string-valued
 and API selectors from that entry's `env`; the process environment takes
 precedence over the file. Do not put secrets in the server record.
 
-The OAuth helper is currently source-only. Run it in your own local terminal
-(or a verified user-visible terminal), using the same OS user, keyring backend,
-and relevant XDG configuration as the MCP process:
+Run the packaged OAuth helper in a visible local terminal using the same OS
+user, keyring backend, and XDG configuration as the MCP process:
 
 ```bash
 OSM_EDIT_MCP_ENV_FILE=/absolute/path/to/private-dev.env \
-  uv run --locked --project /absolute/path/to/checkout python \
-  /absolute/path/to/checkout/oauth_auth.py --dev
+  uvx osm-edit-mcp auth --dev
 ```
+
+For terminal diagnostics, run `uvx osm-edit-mcp doctor` with the same private
+environment file. The report shows OAuth state and expiry, the API target and
+the Valhalla status probe. Run `get_edit_capabilities` through the active
+MCP connection to see `production_confirmation.host_form_supported`.
+A standalone diagnostic has no MCP host, so this field is null there.
 
 For the separate production entry, use the production file and replace
 `--dev` with `--prod`. The helper defaults to development; setting
