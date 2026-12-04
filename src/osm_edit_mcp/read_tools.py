@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 
@@ -12,6 +12,7 @@ from defusedxml.ElementTree import fromstring as parse_xml
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .app import mcp, profile_tool
+from .area_export import METADATA, export_geojson, export_xml
 from .auth import _parse_identity, _parse_permissions
 from .config import config, logger
 from .discovery_errors import DiscoveryError, failure
@@ -48,7 +49,7 @@ from .nearby import bounded_integer, results, safe_text, selectors, validate_poi
 from .overpass import overpass
 from .place_features import ATTRIBUTION, evaluation_time, language_code
 from .token_store import get_current_user_info, load_oauth_token
-from .xml_models import build_tags_xml, parse_osm_xml
+from .xml_models import parse_osm_xml
 
 execute_overpass = overpass.execute
 _nominatim = NominatimExecutor()
@@ -1033,83 +1034,56 @@ async def export_osm_data(
         Dictionary containing exported data
     """
     try:
-        # Get OSM data from the area
-        area_result: Dict[str, Any] = await get_osm_elements_in_area(bbox)
+        requested = format.lower()
+        if requested not in {"json", "xml", "geojson"}:
+            raise ValueError("format must be json, xml or geojson")
+        area_result = await get_osm_elements_in_area(bbox)
         if not area_result["success"]:
             return area_result
-
         elements = area_result["data"]["elements"]
-
-        if format.lower() == "geojson":
-            # Convert to GeoJSON format
-            features = []
-            for element in elements:
-                if "lat" in element and "lon" in element:
-                    feature: Dict[str, Any] = {
-                        "type": "Feature",
-                        "geometry": {
-                            "type": "Point",
-                            "coordinates": [element["lon"], element["lat"]],
-                        },
-                        "properties": {
-                            "id": element["id"],
-                            "type": element["type"],
-                            "tags": element.get("tags", {}),
-                        },
-                    }
-
-                    if include_metadata:
-                        feature["properties"]["version"] = element.get("version")
-                        feature["properties"]["changeset"] = element.get("changeset")
-                        feature["properties"]["timestamp"] = element.get("timestamp")
-                        feature["properties"]["user"] = element.get("user")
-
-                    features.append(feature)
-
-            exported_data: Any = {"type": "FeatureCollection", "features": features}
-
-        elif format.lower() == "xml":
-            # Convert to OSM XML format
-            xml_lines = ['<?xml version="1.0" encoding="UTF-8"?>']
-            xml_lines.append('<osm version="0.6" generator="OSM-Edit-MCP">')
-
-            for element in elements:
-                if element["type"] == "node":
-                    xml_lines.append(
-                        f'  <node id="{int(element["id"])}" lat="{element.get("lat", 0)}" lon="{element.get("lon", 0)}">'
-                    )
-                    xml_lines.append(f'    {build_tags_xml(element.get("tags", {}))}')
-                    xml_lines.append("  </node>")
-
-            xml_lines.append("</osm>")
-            exported_data = "\n".join(xml_lines)
-
-        else:  # Default to JSON
+        incomplete = 0
+        if requested == "geojson":
+            exported_data: Any = export_geojson(elements, include_metadata)
+            incomplete = sum(
+                not feature["properties"]["geometry_complete"]
+                for feature in exported_data["features"]
+            )
+        elif requested == "xml":
+            exported_data = export_xml(elements, include_metadata)
+        else:
             exported_data = {
-                "elements": elements,
+                "elements": (
+                    [
+                        {
+                            key: value
+                            for key, value in element.items()
+                            if key not in METADATA
+                        }
+                        for element in elements
+                    ]
+                    if not include_metadata
+                    else elements
+                ),
                 "bbox": bbox,
-                "export_timestamp": "2024-01-01T00:00:00Z",  # Would be current timestamp
+                "export_timestamp": datetime.now(timezone.utc).isoformat(),
                 "total_elements": len(elements),
             }
-
-            if not include_metadata:
-                # Remove metadata fields
-                for element in exported_data["elements"]:
-                    for field in ["version", "changeset", "timestamp", "user"]:
-                        element.pop(field, None)
-
         return {
             "success": True,
             "data": {
                 "exported_data": exported_data,
-                "format": format,
+                "format": requested,
                 "bbox": bbox,
                 "element_count": len(elements),
                 "include_metadata": include_metadata,
+                **(
+                    {"incomplete_geometry_count": incomplete}
+                    if requested == "geojson"
+                    else {}
+                ),
             },
-            "message": f"Exported {len(elements)} elements in {format} format",
+            "message": f"Exported {len(elements)} elements in {requested} format",
         }
-
     except Exception as e:
         return {
             "success": False,

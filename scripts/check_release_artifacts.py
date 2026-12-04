@@ -29,14 +29,18 @@ FORBIDDEN_SUFFIXES = {".cer", ".crt", ".gpx", ".key", ".p12", ".pem", ".pfx"}
 SQLITE_TRANSIENT_SUFFIXES = {"-journal", "-shm", "-wal"}
 EXPECTED_WHEEL_FILES = {
     "osm_edit_mcp/_version.py",
+    "osm_edit_mcp/bus_review.html",
+    "osm_edit_mcp/cli.py",
     "osm_edit_mcp/config.py",
     "osm_edit_mcp/node_tools.py",
+    "osm_edit_mcp/oauth_cli.py",
     "osm_edit_mcp/node_create_verification.py",
     "osm_edit_mcp/poi_duplicates.py",
     "osm_edit_mcp/polygon_tools.py",
     "osm_edit_mcp/polygon_verification.py",
     "osm_edit_mcp/server.py",
     "osm_edit_mcp/track_tools.py",
+    "osm_edit_mcp/trace_view.html",
 }
 
 

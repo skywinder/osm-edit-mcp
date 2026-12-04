@@ -19,6 +19,7 @@ from .track_tools import Point, _expanded_bbox, _haversine_m, _resolve_track_sel
 from .transit_data import element_tags
 from .transit_geometry import Edge, _edges, _role
 from .transit_match import MAX_GAP_M, MAX_PREVIEW_POINTS, Provider, SurveyPoint
+from .transit_review import BUS_REVIEW_URI
 
 MAX_NODES = 3000
 MAX_VISITS = 3000
@@ -410,12 +411,13 @@ def _analyze_stops(
 
 
 @profile_tool(
+    meta={"ui": {"resourceUri": BUS_REVIEW_URI}},
     annotations=ToolAnnotations(
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
         openWorldHint=True,
-    )
+    ),
 )
 async def suggest_bus_route_stops(
     points: Optional[
@@ -472,9 +474,19 @@ async def suggest_bus_route_stops(
         data = _analyze_stops(
             parts, gaps, nodes, driving_side, radius_m, set(exclusions)
         )
+        review_lines = []
+        if sum(map(len, parts.values())) <= MAX_PREVIEW_POINTS:
+            review_lines = [
+                [[lon, lat] for lat, lon in line] for line in parts.values()
+            ]
         return {
             "success": True,
-            "data": {**data, "selection_id": selection_id, "source": source},
+            "data": {
+                **data,
+                "review_lines": review_lines,
+                "selection_id": selection_id,
+                "source": source,
+            },
         }
     except Exception as exc:
         return failure(exc, "Could not discover mapped stops along the bus trace")

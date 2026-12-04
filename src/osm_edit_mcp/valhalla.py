@@ -69,14 +69,16 @@ def _unmatched_spans(matched_points: Sequence[Dict[str, Any]]) -> List[Dict[str,
 
 
 async def status() -> Dict[str, Any]:
-    endpoint = _assert_local_endpoint(config.osm_valhalla_url)
-    timeout = httpx.Timeout(config.osm_valhalla_timeout_seconds, connect=2.0)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        endpoint = _assert_local_endpoint(config.osm_valhalla_url)
+        timeout = httpx.Timeout(config.osm_valhalla_timeout_seconds, connect=2.0)
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.get(f"{endpoint}/status")
         if response.status_code != 200:
             return {"available": False, "http_status": response.status_code}
         data = response.json()
+        if not isinstance(data, dict):
+            return {"available": False, "error": "Expected a Valhalla status object"}
         return {
             "available": True,
             "version": data.get("version"),
@@ -118,7 +120,7 @@ async def match_track(points: Sequence[Point], costing: str = "auto") -> Dict[st
         },
     }
     timeout = httpx.Timeout(config.osm_valhalla_timeout_seconds, connect=2.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
         response = await client.post(f"{endpoint}/trace_attributes", json=request)
     response.raise_for_status()
     data = response.json()

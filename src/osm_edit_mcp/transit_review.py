@@ -1,8 +1,23 @@
-"""GeoJSON for reviewing road choices at specific bus survey points in iD."""
+"""Shared map resources and GeoJSON for reviewing bus surveys."""
 
+from pathlib import Path
 from typing import Any
 
+from .app import profile_resource
+
 from .place_features import ATTRIBUTION
+
+BUS_REVIEW_URI = "ui://osm-edit/bus-review.html"
+
+
+@profile_resource(
+    BUS_REVIEW_URI,
+    name="Interactive bus route review",
+    description="Inspect roads, stop platforms and the proposed route relation",
+    mime_type="text/html;profile=mcp-app",
+)
+def bus_review_resource() -> str:
+    return Path(__file__).with_name("bus_review.html").read_text(encoding="utf-8")
 
 
 def snap_review_geojson(reviews: list[dict[str, Any]]) -> dict[str, Any]:

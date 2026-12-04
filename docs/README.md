@@ -61,12 +61,12 @@ for categories, exact filters, distance caveats, migration examples and transpor
 ### Read-only road inspection
 
 To compare GPX tracks and inspect mapped roads, add this stdio server entry
-and reconnect your MCP host. The first launch installs version 0.7.0 from PyPI.
+and reconnect your MCP host. The first launch installs version 0.7.1 from PyPI.
 
 ```json
 {
   "command": "uvx",
-  "args": ["--from", "osm-edit-mcp==0.7.0", "osm-edit-mcp"],
+  "args": ["--from", "osm-edit-mcp==0.7.1", "osm-edit-mcp"],
   "env": {"OSM_TOOL_PROFILE": "road-inspection"}
 }
 ```
@@ -209,6 +209,16 @@ compare_track_selections(
   excluded_selection_ids=["<selection_3>"]
 )
 ```
+
+MCP Apps hosts can display the comparison directly in the tool response. In
+other resource-capable clients, open the returned `preview_uri` for the same
+interactive view. Use **Visible traces** to hide or show individual lines.
+The labels show the inclusion decisions passed to the tool. To change a
+decision, call the comparison again with the revised `excluded_selection_ids`.
+
+![Three synthetic traces, with an excluded detour drawn as a dashed line](images/trace-overlay.png)
+
+[View the same comparison with the detour hidden](images/trace-overlay-hidden.png).
 
 The overlay shows every selected point. Excluded ranges stay visible as dashed
 lines. Each range retains its track ID, source, segment and original point indexes.

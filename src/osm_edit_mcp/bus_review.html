@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bus route review</title>
+<style>
+:root { color-scheme: light; font: 15px system-ui, sans-serif; color: #202b31; background: #f2f6f5 }
+* { box-sizing: border-box }
+body { margin: 0 }
+main { max-width: 1050px; margin: auto; padding: 20px }
+h1 { margin: 0; font-size: 23px }
+h2 { font-size: 16px; margin: 0 0 8px }
+p { margin: 6px 0 12px }
+#layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(240px, 2fr); gap: 16px }
+#layout[hidden] { display: none }
+svg { display: block; width: 100%; aspect-ratio: 8 / 5; background: #fff; border: 1px solid #baccc7; border-radius: 8px }
+svg [tabindex] { cursor: pointer }
+svg [tabindex]:focus { outline: none; filter: drop-shadow(0 0 3px #27383b) }
+aside { min-width: 0 }
+#choices { max-height: 310px; overflow: auto; display: grid; gap: 5px }
+button, select { border: 1px solid #9fb6b0; border-radius: 5px; padding: 7px 10px; background: #fff; color: inherit; font: inherit }
+select { width: 100%; margin: 4px 0 8px }
+button { text-align: left; cursor: pointer }
+button:disabled { opacity: 0.65; cursor: default }
+button[aria-pressed="true"] { border-color: #176351; background: #e1f0eb }
+#action, #restore { margin-top: 8px }
+#action { background: #185d4e; color: white; border-color: #185d4e }
+#summary { color: #385657 }
+#notice { min-height: 1.4em; color: #91400f }
+small { display: block; color: #536963; margin-top: 5px }
+details { margin-top: 12px }
+pre, output { display: block; white-space: pre-wrap; overflow-wrap: anywhere }
+@media (max-width: 620px) { #layout { grid-template-columns: 1fr } main { padding: 12px } }
+</style>
+<main>
+  <h1 id="title">Bus route review</h1>
+  <p id="summary" role="status">Waiting for route data…</p>
+  <p id="notice" role="status"></p>
+  <div id="layout" hidden>
+    <section>
+      <svg viewBox="0 0 640 400" aria-label="Bus route map"></svg>
+      <small>© OpenStreetMap contributors · ODbL</small>
+    </section>
+    <aside>
+      <h2 id="choice-title"></h2>
+      <label id="observation-label" hidden>Survey observation
+        <select id="observation"></select>
+      </label>
+      <div id="choices"></div>
+      <output id="selected"></output>
+      <button id="action" hidden></button>
+      <button id="restore" hidden></button>
+    </aside>
+  </div>
+  <details id="details" hidden><summary id="details-title"></summary><pre id="diff"></pre></details>
+</main>
+<script>
+const get = id => document.getElementById(id);
+const map = document.querySelector('svg');
+const svgNS = 'http://www.w3.org/2000/svg';
+const state = {
+  arguments: null, data: null, previous: null, observation: null, selected: null,
+  includedStops: new Set(), pending: null, requestId: 1,
+};
+const post = message => parent.postMessage({jsonrpc: '2.0', ...message}, '*');
+
+function unwrap(result) {
+  return result?.structuredContent?.result ?? result?.structuredContent;
+}
+
+function coordinates(line) {
+  return Array.isArray(line) && line.length > 0 && line.every(point =>
+    Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]));
+}
+
+function draw(lines, marks, focusLines) {
+  map.replaceChildren();
+  const features = [...lines, ...marks].filter(feature => coordinates(feature.points));
+  const frame = focusLines?.length ? focusLines : features.map(feature => feature.points);
+  const points = frame.filter(coordinates).flat();
+  if (points.length === 0) return;
+  const [originLon, originLat] = points[0];
+  const xScale = Math.max(0.001, Math.cos(originLat * Math.PI / 180));
+  const xy = ([lon, lat]) => [(((lon - originLon + 540) % 360) - 180) * xScale, lat - originLat];
+  let left = Infinity, bottom = Infinity, right = -Infinity, top = -Infinity;
+  for (const point of points) {
+    const [x, y] = xy(point);
+    left = Math.min(left, x);
+    bottom = Math.min(bottom, y);
+    right = Math.max(right, x);
+    top = Math.max(top, y);
+  }
+  const scale = Math.min(570 / Math.max(right - left, 1e-5), 330 / Math.max(top - bottom, 1e-5));
+  const project = point => {
+    const [x, y] = xy(point);
+    return [320 + (x - (left + right) / 2) * scale, 200 - (y - (bottom + top) / 2) * scale];
+  };
+  for (const feature of features) {
+    const point = feature.points.length === 1;
+    const node = document.createElementNS(svgNS, point ? 'circle' : 'polyline');
+    if (point) {
+      const [x, y] = project(feature.points[0]);
+      node.setAttribute('cx', x);
+      node.setAttribute('cy', y);
+      node.setAttribute('r', feature.active ? 8 : 5);
+      node.setAttribute('fill', feature.color);
+      node.setAttribute('stroke', 'white');
+      node.setAttribute('stroke-width', '1.5');
+    } else {
+      node.setAttribute('points', feature.points.map(project).join(' '));
+      node.setAttribute('fill', 'none');
+      node.setAttribute('stroke', feature.color);
+      node.setAttribute('stroke-width', feature.active ? '6' : '4');
+      node.setAttribute('stroke-linecap', 'round');
+      node.setAttribute('stroke-linejoin', 'round');
+    }
+    if (feature.activate) {
+      node.setAttribute('tabindex', '0');
+      node.setAttribute('role', 'button');
+      node.setAttribute('aria-label', feature.label);
+      node.addEventListener('click', feature.activate);
+      node.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          feature.activate();
+        }
+      });
+    }
+    map.append(node);
+  }
+}
+
+function choiceButton(label, pressed, activate) {
+  const button = document.createElement('button');
+  button.textContent = label;
+  button.setAttribute('aria-pressed', String(pressed));
+  button.onclick = activate;
+  get('choices').append(button);
+}
+
+function collectionLines(collection, color) {
+  return (collection?.features ?? []).filter(f => f.geometry?.type === 'LineString')
+    .map(f => ({points: f.geometry.coordinates, color}));
+}
+
+function action(id, label, callback) {
+  const button = get(id);
+  button.hidden = false;
+  button.disabled = !state.arguments || Boolean(state.pending);
+  button.textContent = label;
+  button.onclick = callback;
+}
+
+function showRoads(data) {
+  get('title').textContent = 'Bus road matching';
+  get('summary').textContent = data.ordered_way_ids.length + ' road members · ' +
+    data.gaps.length + ' gaps · ' + data.ambiguous_point_indices.length + ' ambiguous observations';
+  get('choice-title').textContent = 'Road alternatives';
+  const reviews = data.snap_reviews ?? [];
+  const select = get('observation');
+  select.replaceChildren(new Option('Whole route', ''));
+  for (const review of reviews) {
+    select.add(new Option('Point ' + review.point_index, String(review.point_index)));
+  }
+  if (!reviews.some(review => review.point_index === state.observation)) state.observation = null;
+  select.value = state.observation === null ? '' : String(state.observation);
+  select.onchange = () => {
+    state.observation = select.value === '' ? null : Number(select.value);
+    state.selected = null;
+    render();
+    select.focus();
+  };
+  get('observation-label').hidden = reviews.length === 0;
+  const review = reviews.find(item => item.point_index === state.observation);
+  const lines = collectionLines(data.matched_geojson, '#9fb6b0');
+  const marks = [];
+  let focus = null;
+  if (!review) {
+    for (const item of reviews) {
+      const activate = () => {
+        state.observation = item.point_index;
+        state.selected = null;
+        render();
+        select.focus();
+      };
+      const label = 'Review point ' + item.point_index;
+      marks.push({points: [[item.input_point.lon, item.input_point.lat]], color: '#243941', label, activate});
+      choiceButton(label, false, activate);
+    }
+  } else {
+    const mark = [[review.input_point.lon, review.input_point.lat]];
+    marks.push({points: mark, color: '#243941'});
+    focus = [mark];
+    const alternatives = [];
+    for (const candidate of review.candidates) {
+      const points = candidate.segment_geometry.coordinates;
+      const active = state.selected === candidate;
+      const label = (candidate.name || 'OSM way ' + candidate.way_id) + ' · ' +
+        candidate.distance_m + ' m · ' + candidate.allowed_directions.join('/') +
+        (candidate.selected ? ' · current match' : '');
+      const activate = () => {
+        state.selected = candidate;
+        render();
+        if (!get('action').hidden) get('action').focus();
+      };
+      focus.push(points);
+      alternatives.push({points, color: active || candidate.selected ? '#185d9d' : '#b45b18', active, label, activate});
+      choiceButton(label, active, activate);
+    }
+    lines.push(...alternatives.sort((a, b) => Number(a.active) - Number(b.active)));
+    if (state.selected?.choice) {
+      action('action', 'Use segment and recalculate', () => {
+        const selected = state.selected.choice;
+        const choices = (data.applied_snap_choices ?? []).filter(c => c.point_index !== selected.point_index);
+        recalculate('suggest_bus_route_ways', {...state.arguments, snap_choices: [...choices, selected]});
+      });
+    } else if (state.selected) {
+      get('selected').textContent = 'This segment has no versioned road choice.';
+    }
+  }
+  draw(lines, marks, focus);
+  if (state.previous) {
+    showDiff('Road order before and after', {
+      before: state.previous.ordered_way_ids, after: data.ordered_way_ids,
+      gaps_before: state.previous.gaps, gaps_after: data.gaps,
+    });
+  }
+}
+
+const stopGroups = {candidates: 'Candidate', ambiguous: 'Ambiguous', opposite: 'Opposite side', excluded: 'Excluded'};
+const stopColors = {candidates: '#237965', ambiguous: '#b45b18', opposite: '#73629d', excluded: '#7e8687'};
+const stopKey = row => [row.part, row.along_m, row.node_id, row.role].join(':');
+
+function showStops(data) {
+  get('title').textContent = 'Bus stop review';
+  get('choice-title').textContent = 'Platforms in travel order';
+  const stops = Object.keys(stopGroups)
+    .flatMap(group => data[group].map(row => ({row, group})))
+    .sort((a, b) => a.row.part - b.row.part || a.row.along_m - b.row.along_m);
+  get('summary').textContent = stops.length + ' mapped visits · ' + data.part_count + ' route parts';
+  const marks = stops.map(({row, group}) => {
+    const key = stopKey(row);
+    const active = state.selected === key;
+    const name = row.name || 'OSM node ' + row.node_id;
+    const label = name + ' · ' + stopGroups[group] + ' · ' + row.along_m + ' m';
+    const activate = () => {
+      state.selected = key;
+      render();
+      if (!get('action').hidden) get('action').focus();
+    };
+    choiceButton((state.includedStops.has(key) ? '✓ ' : '') + label, active, activate);
+    if (active) {
+      get('selected').textContent = 'Node ' + row.node_id + ' · ' + row.role;
+      if (group !== 'excluded') {
+        const isIncluded = state.includedStops.has(key);
+        action('action', isIncluded ? 'Remove from reviewed stops' : 'Keep this visit', () => {
+          if (isIncluded) state.includedStops.delete(key);
+          else state.includedStops.add(key);
+          render();
+          get('action').focus();
+        });
+        get('action').disabled = Boolean(state.pending);
+      }
+      const excluded = (data.excluded_node_ids ?? []).filter(id => id !== row.node_id);
+      if (group !== 'excluded') excluded.push(row.node_id);
+      action('restore', group === 'excluded' ? 'Restore and recalculate' : 'Exclude and recalculate', () => {
+        recalculate('suggest_bus_route_stops', {...state.arguments, excluded_node_ids: excluded});
+      });
+    }
+    return {points: [[row.lon, row.lat]], color: stopColors[group], active, label, activate};
+  });
+  const lines = (data.review_lines ?? []).map(points => ({points, color: '#9fb6b0'}));
+  draw(lines, marks.sort((a, b) => Number(a.active) - Number(b.active)));
+  const kept = stops.filter(({row, group}) => group !== 'excluded' && state.includedStops.has(stopKey(row)));
+  if (kept.length || state.previous) {
+    showDiff('Reviewed stop IDs and exclusions', {
+      stop_ids: kept.map(({row}) => row.node_id),
+      excluded_node_ids: data.excluded_node_ids,
+      ...(state.previous ? {excluded_before: state.previous.excluded_node_ids} : {}),
+    });
+  }
+}
+
+function showPreview(data) {
+  get('title').textContent = data.summary?.route ?? 'Bus relation preview';
+  get('summary').textContent = data.blocking_issues?.length ?
+    data.blocking_issues.join(' · ') : [data.summary?.from, data.summary?.to].filter(Boolean).join(' → ');
+  get('choice-title').textContent = 'Route members';
+  const collection = data.proposed_geojson ?? data.candidate_geojson;
+  const marks = [];
+  for (const feature of collection?.features ?? []) {
+    if (feature.geometry?.type !== 'Point') continue;
+    const item = feature.properties;
+    const key = marks.length;
+    const label = [item.stop_sequence, item.name || item.label || (item.node_id ? 'OSM node ' + item.node_id : '')]
+      .filter(Boolean).join(' · ');
+    const activate = () => { state.selected = key; render(); get('choices').children[key]?.focus(); };
+    const active = state.selected === key;
+    choiceButton(label, active, activate);
+    marks.push({points: [feature.geometry.coordinates], color: item.reason ? '#b45b18' : '#237965', active, label, activate});
+    if (active) get('selected').textContent = item.reason || 'Node ' + item.node_id;
+  }
+  draw(collectionLines(collection, '#185d9d'), marks.sort((a, b) => Number(a.active) - Number(b.active)));
+  showDiff(data.changes ? 'Exact tag and member changes' : 'Proposed tags and ordered members', {
+    ...(data.changes ?? {tags: data.relation_tags, members: data.members}),
+    ...(data.proposal_digest ? {proposal_digest: data.proposal_digest} : {}),
+  });
+}
+
+function showDiff(title, value) {
+  get('details').hidden = false;
+  get('details-title').textContent = title;
+  get('diff').textContent = JSON.stringify(value, null, 2);
+}
+
+function render() {
+  const data = state.data;
+  if (!data) return;
+  get('layout').hidden = false;
+  get('observation-label').hidden = true;
+  get('choices').replaceChildren();
+  get('selected').textContent = '';
+  get('action').hidden = get('restore').hidden = get('details').hidden = true;
+  if (Array.isArray(data.ordered_way_ids)) showRoads(data);
+  else if (Array.isArray(data.candidates)) showStops(data);
+  else showPreview(data);
+}
+
+function recalculate(name, args) {
+  if (state.pending || !state.arguments) return;
+  const id = ++state.requestId;
+  const timeout = setTimeout(() => {
+    if (state.pending?.id !== id) return;
+    state.pending = null;
+    get('notice').textContent = 'The host did not return a recalculation result.';
+    render();
+  }, 90000);
+  state.pending = {id, args, timeout};
+  get('notice').textContent = 'Recalculating…';
+  render();
+  post({id, method: 'tools/call', params: {name, arguments: args}});
+}
+
+window.addEventListener('message', event => {
+  if (event.source !== parent || event.data?.jsonrpc !== '2.0') return;
+  const message = event.data;
+  if (message.id === 1 && message.result) post({method: 'ui/notifications/initialized', params: {}});
+  if (message.method === 'ui/notifications/tool-input') state.arguments = message.params.arguments ?? null;
+  if (message.method === 'ui/notifications/tool-result') {
+    const result = unwrap(message.params);
+    if (result?.data) {
+      state.data = result.data;
+      render();
+    } else {
+      get('summary').textContent = result?.detail || result?.message || 'Route data unavailable.';
+    }
+  }
+  if (state.pending && message.id === state.pending.id) {
+    const pending = state.pending;
+    clearTimeout(pending.timeout);
+    state.pending = null;
+    const result = unwrap(message.result);
+    if (result?.success && result.data) {
+      state.arguments = pending.args;
+      state.previous = state.data;
+      state.data = result.data;
+      state.selected = null;
+      get('notice').textContent = 'Recalculated.';
+      get('details').open = true;
+    } else {
+      get('notice').textContent = result?.detail || result?.message || message.error?.message || 'Recalculation failed.';
+    }
+    render();
+  }
+  if (message.method === 'ui/resource-teardown') {
+    clearTimeout(state.pending?.timeout);
+    post({id: message.id, result: {}});
+  }
+});
+if (parent !== window) {
+  post({method: 'ui/initialize', id: 1, params: {
+    appInfo: {name: 'Bus route review', version: '1.0.0'}, appCapabilities: {}, protocolVersion: '2026-01-26',
+  }});
+  new ResizeObserver(() => post({method: 'ui/notifications/size-changed',
+    params: {height: document.documentElement.scrollHeight}})).observe(document.querySelector('main'));
+}
+</script>
+</html>
