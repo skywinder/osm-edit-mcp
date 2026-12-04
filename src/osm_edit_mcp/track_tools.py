@@ -1309,11 +1309,12 @@ function geometry(name,g,label) {{
  if(g.type==='Point') dots.push([name,g.coordinates,label]);
  else if(g.type==='LineString') lines.push([name,g.coordinates,label]);
  else if(g.type==='Polygon') for(const ring of g.coordinates) lines.push([name,ring,label]);
+ else if(g.type==='MultiPolygon') for(const polygon of g.coordinates) for(const ring of polygon) lines.push([name,ring,label]);
  else if(g.type==='GeometryCollection') for(const child of g.geometries) geometry(name,child,label);
 }}
 for (const [name,fc] of Object.entries(layers)) for (const f of (fc.features||[])) {{
  const p=f.properties||{{}};
- const label=p.stop_sequence?String(p.stop_sequence):p.review_state==='proposed'?'New POI':p.type&&p.id?`${{p.type}}/${{p.id}}`:'';
+ const label=p.feature==='platform_geometry'?'':p.stop_sequence?String(p.stop_sequence):p.review_state==='proposed'?'New POI':p.type&&p.id?`${{p.type}}/${{p.id}}`:'';
  geometry(name,f.geometry||{{}},name==='omitted'?p.label:label);
 }}
 const pts=[...lines.flatMap(x=>x[1]),...dots.map(x=>x[1])];
@@ -1487,10 +1488,20 @@ def proposal_preview_resource(proposal_id: str) -> str:
     if proposal is None:
         raise ValueError("Unknown or expired proposal")
     review = proposal.payload.get("_review", {})
-    if proposal.payload.get("action") == "bus_route_master_create":
+    if proposal.payload.get("action") in {
+        "bus_route_master_create",
+        "bus_route_master_update",
+    }:
         from .transit_master import master_review_html
 
         return master_review_html(proposal)
+    if proposal.payload.get("action") in {
+        "bus_stop_area_create",
+        "bus_stop_area_update",
+    }:
+        from .transit_stop_area import stop_area_review_html
+
+        return stop_area_review_html(proposal)
     if proposal.payload.get("action") in {"bus_route_create", "bus_route_update"}:
         from .transit_tools import route_review_html
 

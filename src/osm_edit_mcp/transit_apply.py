@@ -19,7 +19,8 @@ from .transit_data import (
     restriction_snapshot,
     restriction_via_ways,
 )
-from .transit_update import read_bus_direction
+from .transit_platforms import fetch_bus_objects
+from .transit_update import STOP_ROLES, read_bus_direction
 
 
 def _members(element: ET.Element) -> list[tuple[str, int, str]]:
@@ -37,9 +38,23 @@ async def read_route_parents(
     client: Any, members: list[dict[str, Any]]
 ) -> dict[int, ET.Element]:
     """Read current parent relations for every way and both terminal stops."""
-    ways = [("way", m["ref"]) for m in members if m["type"] == "way"]
-    stops = [("node", m["ref"]) for m in members if m["type"] == "node"]
-    anchors = list(dict.fromkeys(ways + stops[:1] + stops[-1:]))
+    ways = [
+        ("way", m["ref"])
+        for m in members
+        if m["type"] == "way" and m.get("role", "") == ""
+    ]
+    stops = [
+        (m["type"], m["ref"])
+        for m in members
+        if m.get("role") in STOP_ROLES or (m["type"] == "node" and "role" not in m)
+    ]
+    return await read_member_parents(client, ways + stops[:1] + stops[-1:])
+
+
+async def read_member_parents(
+    client: Any, members: list[tuple[str, int]]
+) -> dict[int, ET.Element]:
+    anchors = list(dict.fromkeys(members))
     parents: dict[int, ET.Element] = {}
 
     async def fetch(kind: str, ref: int) -> list[ET.Element]:
@@ -73,8 +88,8 @@ def duplicate_route_ids(
     origin = _normalized_text(tags["from"])
     destination = _normalized_text(tags["to"])
     ref = _normalized_text(tags["ref"])
-    stops = [m["ref"] for m in members if m["type"] == "node"]
-    ways = [m["ref"] for m in members if m["type"] == "way"]
+    stops = [(m["type"], m["ref"]) for m in members if m["role"] in STOP_ROLES]
+    ways = [m["ref"] for m in members if m["type"] == "way" and m["role"] == ""]
     duplicates = []
     for relation_id, relation in parents.items():
         other = element_tags(relation)
@@ -84,7 +99,9 @@ def duplicate_route_ids(
         other_ways = [
             v for k, v, role in refs if k == "way" and not role.startswith("platform")
         ]
-        other_stops = [v for k, v, _ in refs if k == "node"]
+        other_stops = [
+            (k, v) for k, v, role in refs if k == "node" or role in STOP_ROLES
+        ]
         endpoints = tuple(_normalized_text(other.get(k, "")) for k in ("from", "to"))
         existing_ref = _normalized_text(other.get("ref", ""))
         if existing_ref and existing_ref != ref:
@@ -173,7 +190,12 @@ def _transit_proposal(proposal_id: str) -> StoredProposal:
 
 
 async def _check_live_route(client: Any, payload: dict[str, Any]) -> None:
-    if payload["action"] == "bus_route_master_create":
+    if payload["action"] in {"bus_stop_area_create", "bus_stop_area_update"}:
+        from .transit_stop_area import validate_stop_area_context
+
+        await validate_stop_area_context(client, payload)
+        return
+    if payload["action"] in {"bus_route_master_create", "bus_route_master_update"}:
         from .transit_master import validate_master_context
 
         await validate_master_context(client, payload)
@@ -182,11 +204,24 @@ async def _check_live_route(client: Any, payload: dict[str, Any]) -> None:
     if before is not None and await read_bus_direction(client, before["id"]) != before:
         raise ValueError("The existing route changed since preview")
     members, tags = payload["members"], payload["relation_tags"]
-    way_ids = [m["ref"] for m in members if m["type"] == "way"]
-    stop_ids = [m["ref"] for m in members if m["type"] == "node"]
-    ways, nodes = await fetch_route_objects(client, way_ids, stop_ids)
+    way_ids = [m["ref"] for m in members if m["role"] == ""]
+    stop_refs = [(m["type"], m["ref"]) for m in members if m["role"] in STOP_ROLES]
+    if "stop_geometry_versions" in payload:
+        ways, nodes, boarding, platform_versions = await fetch_bus_objects(
+            client, way_ids, stop_refs
+        )
+        if platform_versions != payload["stop_geometry_versions"]:
+            raise ValueError("Platform geometry changed since preview")
+    else:
+        # Proposals created before typed platforms contain only node stops.
+        if any(kind != "node" for kind, _ in stop_refs):
+            raise ValueError("Refresh the proposal to review platform geometry")
+        ways, nodes = await fetch_route_objects(
+            client, way_ids, [ref for _, ref in stop_refs]
+        )
+        boarding = {("node", ref): nodes[ref] for _, ref in stop_refs}
     for m in members:
-        actual = (ways if m["type"] == "way" else nodes)[m["ref"]]
+        actual = ways[m["ref"]] if m["role"] == "" else boarding[m["type"], m["ref"]]
         if actual["version"] != m["version"]:
             raise ValueError(f"Version changed for {m['type']} {m['ref']}")
     shape_versions = {
@@ -266,7 +301,7 @@ async def _readback(
     if before:
         # Later edits can advance this relation while an uncertain upload is reconciled.
         target += f"/{before['version'] + 1}"
-    elif p.payload["action"] == "bus_route_master_create":
+    elif p.payload["action"] in {"bus_route_master_create", "bus_stop_area_create"}:
         target += "/1"
     response = await client.get(target)
     response.raise_for_status()

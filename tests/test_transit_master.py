@@ -14,6 +14,9 @@ class MasterOSM(RouteOSM):
     def __init__(self):
         super().__init__()
         self.directions = {}
+        self.live_master = None
+        self.master_history = None
+        self.foreign_master = None
         for ref, origin, dest in [(21, "A", "B"), (22, "B", "A")]:
             rel = ET.Element("relation", id=str(ref), version="3")
             ET.SubElement(rel, "member", type="way", ref=str(ref + 100), role="")
@@ -29,8 +32,51 @@ class MasterOSM(RouteOSM):
     async def respond(self, req):
         if req.url.path.endswith("/relations") and "relations" in req.url.params:
             root = ET.Element("osm")
-            root.extend(self.directions.values())
+            root.extend(
+                self.directions[int(ref)]
+                for ref in req.url.params["relations"].split(",")
+            )
             return httpx.Response(200, content=ET.tostring(root))
+        if self.live_master is not None:
+            path = req.url.path
+            if path.endswith("/relation/50"):
+                return self.xml("osm", self.live_master)
+            if path.endswith("/relation/50/9"):
+                return self.xml("osm", self.master_history)
+            if path.endswith("/relations"):
+                ref = path.split("/")[-2]
+                root = ET.Element("osm")
+                if any(m.get("ref") == ref for m in self.live_master.findall("member")):
+                    root.append(self.live_master)
+                if self.foreign_master == int(ref):
+                    root.append(
+                        ET.fromstring(
+                            '<relation id="88"><tag k="type" v="route_master"/></relation>'
+                        )
+                    )
+                return httpx.Response(200, content=ET.tostring(root))
+            if path.endswith("/77/upload"):
+                self.requests.append(req)
+                root = ET.fromstring(req.content)
+                assert [op.tag for op in root] == ["modify"]
+                relation = root[0][0]
+                assert relation.attrib == {
+                    "id": "50",
+                    "version": "8",
+                    "changeset": "77",
+                }
+                relation.attrib.update(version="9", uid=str(self.uid))
+                self.master_history = relation
+                if self.upload_problem == "timeout":
+                    raise httpx.ReadTimeout("timeout")
+                return httpx.Response(
+                    200,
+                    text='<diffResult><relation old_id="50" new_id="50" new_version="9"/></diffResult>',
+                )
+            if path.endswith("/77/download"):
+                root = ET.Element("osmChange")
+                ET.SubElement(root, "modify").append(self.master_history)
+                return httpx.Response(200, content=ET.tostring(root))
         if req.url.path.endswith("/relation/33/1") and self.created is not None:
             return self.xml("osm", self.created)
         if self.created is not None and req.url.path.endswith("/relation/33"):
@@ -129,3 +175,76 @@ async def test_master_requires_same_ref_and_source(master_api):
     blocked = await preview()
     assert not blocked["success"] and "proposal_id" not in blocked["data"]
     assert master_api.only_writes() == []
+
+
+def existing_master(api):
+    api.live_master = ET.fromstring(
+        '<relation id="50" version="8"><member type="relation" ref="21" role=""/>'
+        '<member type="relation" ref="22" role=""/><tag k="type" v="route_master"/>'
+        '<tag k="route_master" v="bus"/><tag k="ref" v="1"/><tag k="network" v="City"/>'
+        '<tag k="name:tg" v="Хатсайр"/></relation>'
+    )
+    variant = ET.fromstring(ET.tostring(api.directions[22]))
+    variant.attrib.update(id="23", version="1")
+    api.directions[23] = variant
+
+
+async def update_preview(**kwargs):
+    return await transit_master.preview_bus_route_master_update(
+        50, "Field survey", source_basis="survey", prepare_upload=True, **kwargs
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_response", [False, True])
+async def test_updates_existing_master_with_exact_readback(master_api, lost_response):
+    existing_master(master_api)
+    preview = await update_preview(
+        route_relation_ids=[23, 21], tag_changes={"name": "Bus 1"}
+    )
+    assert preview["success"], preview
+    data = preview["data"]
+    assert [m["ref"] for m in data["members"]] == [23, 21]
+    assert data["relation_tags"]["name:tg"] == "Хатсайр"
+    assert (
+        data["changes"]["members"]
+        and data["changes"]["tags"]["name"]["after"] == "Bus 1"
+    )
+    assert not master_api.only_writes()
+    if lost_response:
+        master_api.upload_problem = "timeout"
+    result = await track_tools.apply_osm_edit(
+        data["proposal_id"],
+        data["proposal_digest"],
+        Confirmation(data["proposal_digest"]),
+    )
+    assert (
+        result["status"] == "RECONCILE_REQUIRED" if lost_response else result["success"]
+    )
+    verified = await edit_tools.verify_osm_edit(data["proposal_id"])
+    assert verified["success"] and verified["data"]["relation_id"] == 50
+    assert [m.get("ref") for m in master_api.master_history.findall("member")] == [
+        "23",
+        "21",
+    ]
+    assert [req.method for req in master_api.only_writes()] == ["PUT", "POST", "PUT"]
+
+
+@pytest.mark.asyncio
+async def test_master_update_blocks_other_membership_and_stale_master(master_api):
+    existing_master(master_api)
+    master_api.foreign_master = 23
+    conflict = await update_preview(route_relation_ids=[21, 23])
+    assert not conflict["success"] and conflict["data"]["other_master_ids"] == [88]
+    assert "proposal_id" not in conflict["data"]
+    preview = await update_preview(tag_changes={"name": "Bus 1"})
+    assert preview["success"], preview
+    data = preview["data"]
+    master_api.live_master.set("version", "9")
+    applied = await track_tools.apply_osm_edit(
+        data["proposal_id"],
+        data["proposal_digest"],
+        Confirmation(data["proposal_digest"]),
+    )
+    assert not applied["success"] and "master changed" in applied["error"]
+    assert not master_api.only_writes()

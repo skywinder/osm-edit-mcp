@@ -7,6 +7,15 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Find and review bus platforms mapped as lines or areas, including
+  multipolygon relations. Route proposals accept typed boarding members and
+  recheck the versions of their geometry dependencies.
+- Inspect mapped stop areas and prepare reviewed creation or in-place updates.
+- Review and apply tag and ordered direction changes to existing bus route
+  masters while retaining their OSM IDs.
+
 ## [0.7.1] - 2026-12-03
 
 ### Added

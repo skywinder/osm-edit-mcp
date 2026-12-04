@@ -44,6 +44,8 @@ EXPECTED_TOOLS = {
     "suggest_bus_route_ways",
     "preview_bus_route",
     "preview_bus_route_master",
+    "preview_bus_route_master_update",
+    "preview_bus_stop_area",
     "preview_bus_route_update",
     "review_bus_return_trip",
     "preview_bus_way_split",

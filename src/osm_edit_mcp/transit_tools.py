@@ -18,22 +18,28 @@ from .http_client import describe_exception, get_authenticated_client, get_publi
 from .place_features import ATTRIBUTION
 from .transit_apply import conflicting_bus_routes, read_route_parents
 from .transit_data import (
-    element_tags,
-    fetch_route_objects,
     restriction_snapshot,
     restriction_via_ways,
     turn_issues,
 )
 from .transit_geometry import match_stop_candidates, validate_route_geometry
+from .transit_platforms import (
+    ObjectId,
+    StopKey,
+    StopRef,
+    fetch_bus_objects,
+    map_stops,
+    stop_keys,
+)
 from .transit_review import BUS_REVIEW_URI
 from .transit_update import (
+    STOP_ROLES,
     BoardingRole,
     preserve_boarding_roles,
     read_bus_direction,
     route_changes,
 )
 
-ObjectId = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
 Label = Annotated[str, Field(min_length=1, max_length=255)]
 SourceBasis = Literal[
     "survey", "local_knowledge", "compatible_license", "permission", "unconfirmed"
@@ -67,7 +73,7 @@ async def find_bus_route_stops(
     locations: Annotated[list[SurveyStop], Field(min_length=1, max_length=150)],
     radius_m: Annotated[int, Field(ge=5, le=200)] = 50,
 ) -> dict[str, Any]:
-    """Find mapped bus platforms and stop positions near ordered survey locations.
+    """Find mapped bus nodes, platform ways and areas near ordered survey locations.
     Local names are returned as mapped. Both sides of the street can appear.
     Select IDs after checking the direction; an empty result is a survey gap.
     Only search bounding boxes are sent to the configured editing API.
@@ -89,23 +95,13 @@ async def find_bus_route_stops(
                 )
                 response.raise_for_status()
                 root = parse_xml(response.text)
-                if root.tag != "osm":
-                    raise ValueError("Expected a complete OSM map response")
-                nodes = [
-                    {
-                        "id": int(n.attrib["id"]),
-                        "tags": element_tags(n),
-                        "lat": float(n.attrib["lat"]),
-                        "lon": float(n.attrib["lon"]),
-                    }
-                    for n in root.findall("node")
-                    if n.find("tag") is not None and n.get("visible") != "false"
-                ]
                 matches = match_stop_candidates(
-                    point.lat, point.lon, nodes, radius_m=radius_m, limit=20
+                    point.lat, point.lon, map_stops(root), radius_m=radius_m, limit=20
                 )
                 for item in matches:
-                    item["osm_url"] = f"{config.current_web_base_url}/node/{item['id']}"
+                    item["osm_url"] = (
+                        f"{config.current_web_base_url}/{item['type']}/{item['id']}"
+                    )
                 return {
                     "location": point.model_dump(exclude_none=True),
                     "candidates": matches,
@@ -144,7 +140,7 @@ def _text(value: str) -> str:
 
 def _geojson(
     path: list[int],
-    stop_ids: list[int],
+    stops: list[dict[str, Any]],
     nodes: dict[int, dict[str, Any]],
     omitted_stops: list[OmittedStop] | None,
 ) -> dict[str, Any]:
@@ -163,37 +159,50 @@ def _geojson(
                 },
             }
         )
-    for order, ref in enumerate(stop_ids, 1):
+    for order, stop in enumerate(stops, 1):
+        marker = {
+            "stop_sequence": order,
+            "name": stop["tags"].get("name", ""),
+            "stop_member": {"type": stop["type"], "ref": stop["id"]},
+            **({"node_id": stop["id"]} if stop["type"] == "node" else {}),
+        }
         features.append(
             {
                 "type": "Feature",
-                "properties": {
-                    "stop_sequence": order,
-                    "name": nodes[ref]["tags"].get("name", ""),
-                    "node_id": ref,
+                "properties": marker,
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [stop["lon"], stop["lat"]],
                 },
-                "geometry": {"type": "Point", "coordinates": xy(ref)},
             }
         )
-    for stop in omitted_stops or []:
-        if stop.location is None:
+        if "geometry" in stop:
+            features.append(
+                {
+                    "type": "Feature",
+                    "properties": {**marker, "feature": "platform_geometry"},
+                    "geometry": stop["geometry"],
+                }
+            )
+    for omitted in omitted_stops or []:
+        if omitted.location is None:
             continue
         properties: dict[str, Any] = {
             "feature": "omitted_stop",
-            "label": stop.label,
-            "reason": stop.reason,
+            "label": omitted.label,
+            "reason": omitted.reason,
             "marker-color": "#b45309",
             "marker-symbol": "cross",
         }
-        if stop.node_id is not None:
-            properties["node_id"] = stop.node_id
+        if omitted.node_id is not None:
+            properties["node_id"] = omitted.node_id
         features.append(
             {
                 "type": "Feature",
                 "properties": properties,
                 "geometry": {
                     "type": "Point",
-                    "coordinates": [stop.location.lon, stop.location.lat],
+                    "coordinates": [omitted.location.lon, omitted.location.lat],
                 },
             }
         )
@@ -211,8 +220,10 @@ async def preview_bus_route(
     from_name: Label,
     to_name: Label,
     way_ids: Annotated[list[ObjectId], Field(min_length=1, max_length=600)],
-    stop_ids: Annotated[list[ObjectId], Field(min_length=2, max_length=250)],
-    source: Label,
+    stop_ids: (
+        Annotated[list[ObjectId], Field(min_length=2, max_length=250)] | None
+    ) = None,
+    source: Label = "",
     source_basis: Literal[
         "survey", "local_knowledge", "compatible_license", "permission", "unconfirmed"
     ] = "unconfirmed",
@@ -222,6 +233,9 @@ async def preview_bus_route(
     name: Label | None = None,
     operator: Label | None = None,
     network: Label | None = None,
+    stop_members: (
+        Annotated[list[StopRef], Field(min_length=2, max_length=250)] | None
+    ) = None,
 ) -> dict[str, Any]:
     """Review one PTv2 bus direction using existing way and stop node IDs in travel order.
     Supply surveyed or otherwise OSM-compatible evidence covering the path, direction
@@ -229,6 +243,7 @@ async def preview_bus_route(
     A public-data inspection needs no login. Set prepare_upload=true to bind an exact
     eligible proposal to the verified OSM account for apply_osm_edit. The returned
     GeoJSON can also be opened as a custom map data layer in iD.
+    Use stop_members for an ordered selection of node, way or multipolygon relation refs.
     """
     try:
         tags = {
@@ -249,7 +264,7 @@ async def preview_bus_route(
         return await _review_direction(
             tags,
             way_ids,
-            stop_ids,
+            stop_keys(stop_ids, stop_members) or [],
             source,
             source_basis,
             omitted_stops,
@@ -287,9 +302,13 @@ async def preview_bus_route_update(
     omitted_stops: Annotated[list[OmittedStop], Field(max_length=150)] | None = None,
     driving_side: Literal["right", "left"] = "right",
     prepare_upload: bool = False,
+    stop_members: (
+        Annotated[list[StopRef], Field(min_length=2, max_length=250)] | None
+    ) = None,
 ) -> dict[str, Any]:
     """Review updates to a mapped PTv2 bus direction, keeping its relation ID and parent memberships.
     Supply replacement stop or road IDs in travel order for the lists you want to change.
+    Use stop_members with typed OSM references for platform ways or areas.
     Omitted lists and unrelated tags are preserved. tag_changes can set ref, from, to,
     name, operator or network. Use null to remove an optional tag. Review the before
     snapshot and the exact tag and ordered member changes (zero-based half-open ranges).
@@ -311,13 +330,22 @@ async def preview_bus_route_update(
             else:
                 tags[key] = _text(value)
         if way_ids is None:
-            way_ids = [m["ref"] for m in before["members"] if m["type"] == "way"]
-        if stop_ids is None:
-            stop_ids = [m["ref"] for m in before["members"] if m["type"] == "node"]
+            way_ids = [
+                m["ref"]
+                for m in before["members"]
+                if m["type"] == "way" and m["role"] == ""
+            ]
+        selected_stops = stop_keys(stop_ids, stop_members)
+        if selected_stops is None:
+            selected_stops = [
+                (m["type"], m["ref"])
+                for m in before["members"]
+                if m["role"] in STOP_ROLES
+            ]
         return await _review_direction(
             tags,
             way_ids,
-            stop_ids,
+            selected_stops,
             source,
             source_basis,
             omitted_stops,
@@ -337,7 +365,7 @@ async def preview_bus_route_update(
 async def _review_direction(
     tags: dict[str, str],
     way_ids: list[int],
-    stop_ids: list[int],
+    stop_refs: list[StopKey],
     source: str,
     source_basis: SourceBasis,
     omitted_stops: list[OmittedStop] | None,
@@ -346,8 +374,8 @@ async def _review_direction(
     before: dict[str, Any] | None = None,
     boarding_roles: list[BoardingRole | None] | None = None,
 ) -> dict[str, Any]:
-    ids = [*way_ids, *stop_ids]
-    if not (1 <= len(way_ids) <= 600 and 2 <= len(stop_ids) <= 250) or any(
+    ids = [*way_ids, *(ref for _, ref in stop_refs)]
+    if not (1 <= len(way_ids) <= 600 and 2 <= len(stop_refs) <= 250) or any(
         type(n) is not int or n <= 0 for n in ids
     ):
         raise ValueError(
@@ -355,16 +383,24 @@ async def _review_direction(
         )
     source = _text(source)
     omitted = [x.model_dump(exclude_none=True) for x in omitted_stops or []]
-    if any(row.get("node_id") in stop_ids for row in omitted):
+    if any(("node", row.get("node_id")) in stop_refs for row in omitted):
         raise ValueError("A stop ID appears in both the selected and omitted lists")
     async with get_public_client() as client:
-        ways, nodes = await fetch_route_objects(client, way_ids, stop_ids)
+        ways, nodes, objects, shape_versions = await fetch_bus_objects(
+            client, way_ids, stop_refs
+        )
+        stops = [objects[key] for key in stop_refs]
         try:
             geometry = validate_route_geometry(
-                way_ids, stop_ids, ways, nodes, driving_side=driving_side
+                way_ids,
+                [],
+                ways,
+                nodes,
+                driving_side=driving_side,
+                boarding_objects=stops,
             )
         except ValueError as exc:
-            context = _geojson([], stop_ids, nodes, omitted_stops)
+            context = _geojson([], stops, nodes, omitted_stops)
             for way_id in dict.fromkeys(way_ids):
                 way = ways[way_id]
                 if len(way["nodes"]) >= 2:
@@ -388,12 +424,12 @@ async def _review_direction(
 
         members = [
             {
-                "type": "node",
-                "ref": s["id"],
-                "role": s["role"],
-                "version": nodes[s["id"]]["version"],
+                "type": obj["type"],
+                "ref": obj["id"],
+                "role": visit["role"],
+                "version": obj["version"],
             }
-            for s in geometry["stops"]
+            for obj, visit in zip(stops, geometry["stops"])
         ]
         members.extend(
             {"type": "way", "ref": i, "role": "", "version": ways[i]["version"]}
@@ -413,12 +449,12 @@ async def _review_direction(
         issues.append(
             "Confirm the surveyed itinerary or document permission or a compatible license before uploading"
         )
-    geojson = _geojson(geometry["node_ids"], stop_ids, nodes, omitted_stops)
+    geojson = _geojson(geometry["node_ids"], stops, nodes, omitted_stops)
     summary = {
         "route": f"Bus {tags.get('ref','')}".strip(),
         "from": tags.get("from"),
         "to": tags.get("to"),
-        "stop_members": len(stop_ids),
+        "stop_members": len(stops),
         "way_members": len(way_ids),
         "length_m": geometry["length_m"],
     }
@@ -434,6 +470,7 @@ async def _review_direction(
         "geometry_node_versions": {
             str(n): nodes[n]["version"] for w in ways.values() for n in w["nodes"]
         },
+        "stop_geometry_versions": shape_versions,
         "restriction_versions": restriction_snapshot(parents),
         "restriction_via_versions": {str(k): v["version"] for k, v in via_ways.items()},
         "blocking_issues": issues,
@@ -452,10 +489,11 @@ async def _review_direction(
         "stops": [
             {
                 **s,
-                "name": nodes[s["id"]]["tags"].get("name"),
-                "osm_url": f"{config.current_web_base_url}/node/{s['id']}",
+                "name": obj["tags"].get("name"),
+                "stop_member": {"type": obj["type"], "ref": obj["id"]},
+                "osm_url": f"{config.current_web_base_url}/{obj['type']}/{obj['id']}",
             }
-            for s in geometry["stops"]
+            for s, obj in zip(geometry["stops"], stops)
         ],
         "traversals": geometry["traversals"],
         "omitted_stops": omitted,
@@ -502,6 +540,7 @@ def route_review_html(proposal: track_tools.Proposal) -> str:
         feature["properties"]
         for feature in payload["_review"]["proposed_geojson"]["features"]
         if "stop_sequence" in feature["properties"]
+        and feature["geometry"]["type"] == "Point"
     ]
     details = html.escape(json.dumps(reviewed, ensure_ascii=False, indent=2))
     tags = payload["relation_tags"]

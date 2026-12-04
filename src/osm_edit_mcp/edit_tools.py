@@ -119,6 +119,8 @@ async def get_edit_capabilities() -> Dict[str, Any]:
             },
             "safe_write_tools": [
                 "preview_bus_route_master",
+                "preview_bus_route_master_update",
+                "preview_bus_stop_area",
                 "preview_bus_route",
                 "preview_bus_route_update",
                 "preview_bus_way_split",
@@ -136,6 +138,8 @@ async def get_edit_capabilities() -> Dict[str, Any]:
                 "suggest_bus_route_stops",
                 "review_bus_return_trip",
                 "preview_bus_route_master",
+                "preview_bus_route_master_update",
+                "preview_bus_stop_area",
                 "preview_bus_route",
                 "preview_bus_route_update",
                 "preview_bus_way_split",

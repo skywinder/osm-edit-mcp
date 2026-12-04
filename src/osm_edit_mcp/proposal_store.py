@@ -17,7 +17,15 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 TRANSIT_ACTIONS = frozenset(
-    {"bus_route_create", "bus_way_split", "bus_route_update", "bus_route_master_create"}
+    {
+        "bus_route_create",
+        "bus_way_split",
+        "bus_route_update",
+        "bus_route_master_create",
+        "bus_route_master_update",
+        "bus_stop_area_create",
+        "bus_stop_area_update",
+    }
 )
 
 TERMINAL_STATUSES = {
