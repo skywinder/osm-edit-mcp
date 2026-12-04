@@ -12,6 +12,53 @@ def element_tags(element: Element) -> dict[str, str]:
     return {tag.attrib["k"]: tag.attrib["v"] for tag in element.findall("tag")}
 
 
+def element_record(element: Element) -> dict[str, Any]:
+    kind = element.tag
+    record: dict[str, Any] = {
+        "type": kind,
+        "id": int(element.attrib["id"]),
+        "version": int(element.get("version", "0")),
+        "tags": element_tags(element),
+    }
+    if kind == "way":
+        record["nodes"] = [int(nd.attrib["ref"]) for nd in element.findall("nd")]
+    elif kind == "relation":
+        record["members"] = [
+            {
+                "type": m.attrib["type"],
+                "ref": int(m.attrib["ref"]),
+                "role": m.get("role", ""),
+            }
+            for m in element.findall("member")
+        ]
+    else:
+        record.update(
+            lat=float(element.attrib["lat"]), lon=float(element.attrib["lon"])
+        )
+    return record
+
+
+async def read_relation(client: Any, relation_id: int) -> dict[str, Any]:
+    response = await client.get(f"{config.current_api_base_url}/relation/{relation_id}")
+    response.raise_for_status()
+    root = parse_xml(response.content)
+    if root.tag != "osm" or len(root) != 1 or root[0].tag != "relation":
+        raise ValueError(f"Expected one live OSM relation/{relation_id}")
+    relation = root[0]
+    record = element_record(relation)
+    if (
+        record["id"] != relation_id
+        or record["version"] < 1
+        or relation.get("visible") == "false"
+        or len(relation.findall("tag")) != len(record["tags"])
+        or len(record["members"]) > 850
+        or any(m["ref"] <= 0 for m in record["members"])
+    ):
+        raise ValueError(f"Invalid or unsupported live relation/{relation_id}")
+    del record["type"]
+    return record
+
+
 async def _bulk_read(
     client: Any, kind: str, ids: set[int]
 ) -> dict[int, dict[str, Any]]:
@@ -35,20 +82,7 @@ async def _bulk_read(
             if element.get("visible") == "false" or version < 1 or identifier in found:
                 raise ValueError(f"Invalid or deleted {kind} {identifier}")
             found.add(identifier)
-            record: dict[str, Any] = {
-                "id": identifier,
-                "version": version,
-                "tags": element_tags(element),
-            }
-            if kind == "way":
-                record["nodes"] = [
-                    int(nd.attrib["ref"]) for nd in element.findall("nd")
-                ]
-            else:
-                record.update(
-                    lat=float(element.attrib["lat"]), lon=float(element.attrib["lon"])
-                )
-            records[identifier] = record
+            records[identifier] = element_record(element)
         if found != set(batch):
             raise ValueError(f"Incomplete live OSM {plural} response")
     return records

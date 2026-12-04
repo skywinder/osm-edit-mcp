@@ -12,10 +12,10 @@ from .discovery_errors import failure
 from .http_client import get_public_client
 from .track_tools import Point, _haversine_m
 from .transit_corridor import Parts, Side, _analyze_stops, _matched_parts, _stop_nodes
-from .transit_data import _bulk_read
 from .transit_geometry import _role
 from .transit_match import Provider
-from .transit_tools import READ, ObjectId
+from .transit_platforms import ObjectId, StopKey, StopRef, fetch_bus_objects, stop_keys
+from .transit_tools import READ
 
 
 class MatchedPassage(BaseModel):
@@ -127,8 +127,8 @@ def _endpoint_pair(outward: Point, returning: Point) -> dict[str, Any]:
 
 
 def _pair_stops(
-    outward_ids: list[int],
-    nodes: dict[int, dict[str, Any]],
+    outward_refs: list[StopKey],
+    stops: dict[StopKey, dict[str, Any]],
     corridor: dict[str, Any],
     pair_radius_m: float,
 ) -> dict[str, Any]:
@@ -138,14 +138,20 @@ def _pair_stops(
             for group in ("candidates", "ambiguous", "opposite", "excluded")
             for v in corridor[group]
         ),
-        key=lambda v: (v["part"], v["along_m"], v["distance_m"], v["node_id"]),
+        key=lambda v: (
+            v["part"],
+            v["along_m"],
+            v["distance_m"],
+            v["stop_member"]["type"],
+            v["stop_member"]["ref"],
+        ),
     )
     outward = []
     candidate_uses: Counter[int] = Counter()
     linked: set[int] = set()
     link_count = 0
-    for order, node_id in enumerate(outward_ids, 1):
-        node = nodes[node_id]
+    for order, (kind, ref) in enumerate(outward_refs, 1):
+        node = stops[kind, ref]
         name = node["tags"].get("name", "")
         nearby = []
         for index, visit in enumerate(visits):
@@ -165,7 +171,8 @@ def _pair_stops(
                     "return_visit_index": index,
                     "status": status,
                     "distance_m": round(distance, 1),
-                    "same_node": node_id == visit["node_id"],
+                    "same_node": kind == "node" and visit.get("node_id") == ref,
+                    "same_object": visit["stop_member"] == {"type": kind, "ref": ref},
                     "same_name": bool(name.strip())
                     and name.strip().casefold() == visit["name"].strip().casefold(),
                 }
@@ -176,12 +183,13 @@ def _pair_stops(
         outward.append(
             {
                 "outward_sequence": order,
-                "node_id": node_id,
+                **({"node_id": ref} if kind == "node" else {}),
+                "stop_member": {"type": kind, "ref": ref},
                 "role": _role(node),
                 "name": name,
                 "lat": node["lat"],
                 "lon": node["lon"],
-                "osm_url": f"{config.current_web_base_url}/node/{node_id}",
+                "osm_url": f"{config.current_web_base_url}/{kind}/{ref}",
                 "nearby_return_visits": sorted(
                     nearby, key=lambda row: row["distance_m"]
                 ),
@@ -229,8 +237,10 @@ def _pair_stops(
 
 @profile_tool(annotations=READ)
 async def review_bus_return_trip(
-    outward_stop_ids: Annotated[list[ObjectId], Field(min_length=1, max_length=250)],
-    return_match: BusTripMatch,
+    outward_stop_ids: (
+        Annotated[list[ObjectId], Field(min_length=1, max_length=250)] | None
+    ) = None,
+    return_match: BusTripMatch | None = None,
     outward_match: Optional[BusTripMatch] = None,
     driving_side: Side = "right",
     corridor_radius_m: Annotated[float, Field(ge=1, le=100)] = 35.0,
@@ -239,6 +249,12 @@ async def review_bus_return_trip(
         Annotated[list[ObjectId], Field(max_length=250)]
     ] = None,
     provider: Provider = "auto",
+    outward_stop_members: (
+        Annotated[list[StopRef], Field(min_length=1, max_length=250)] | None
+    ) = None,
+    excluded_return_stop_members: (
+        Annotated[list[StopRef], Field(max_length=250)] | None
+    ) = None,
 ) -> dict[str, Any]:
     """Compare confirmed outward stops with a separately observed return journey.
     Supply return_match as the data from suggest_bus_route_ways for an actual return
@@ -246,19 +262,26 @@ async def review_bus_return_trip(
     from the outward trip adds differences in OSM ways, junctions and matched endpoints.
     Return visits follow the return trace, with boarding side, ambiguity and exclusions.
     Pairs use geographic distance even when local names differ. Review every candidate.
-    The editing API receives the outward node IDs. Only return corridor bounding boxes
+    Use outward_stop_members for platform ways or areas. The editing API receives those object IDs. Only return corridor bounding boxes
     are sent to the stop provider. This read-only comparison never establishes service.
     """
     try:
+        selected = stop_keys(outward_stop_ids, outward_stop_members)
+        exclusions = set(stop_keys(excluded_return_node_ids, None) or [])
+        exclusions.update(stop_keys(None, excluded_return_stop_members) or [])
+        if (
+            return_match is None
+            or not selected
+            or len(selected) > 250
+            or len(exclusions) > 250
+        ):
+            raise ValueError(
+                "Supply a return match, 1–250 outward boarding visits and at most 250 exclusions"
+            )
         return_parts = _trip_parts(return_match)
         outward_parts = _trip_parts(outward_match) if outward_match is not None else {}
         async with get_public_client() as client:
-            nodes = await _bulk_read(client, "node", set(outward_stop_ids))
-        for identifier, node in nodes.items():
-            if not _role(node):
-                raise ValueError(
-                    f"Outward node/{identifier} is not a mapped bus platform or stop position"
-                )
+            _, _, stops, _ = await fetch_bus_objects(client, [], selected)
         map_nodes, source = await _stop_nodes(return_parts, corridor_radius_m, provider)
         corridor = _analyze_stops(
             return_parts,
@@ -266,9 +289,10 @@ async def review_bus_return_trip(
             map_nodes,
             driving_side,
             corridor_radius_m,
-            set(excluded_return_node_ids or []),
+            set(),
+            exclusions,
         )
-        pairs = _pair_stops(outward_stop_ids, nodes, corridor, pair_radius_m)
+        pairs = _pair_stops(selected, stops, corridor, pair_radius_m)
         data = {
             **pairs,
             "source": source,
@@ -282,6 +306,7 @@ async def review_bus_return_trip(
                     "covered_distance_m",
                     "part_count",
                     "excluded_node_ids",
+                    "excluded_stop_members",
                 )
             },
             "return_input_kind": return_match.input_kind,
