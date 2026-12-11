@@ -14,7 +14,7 @@ from mcp.client.stdio import stdio_client
 @pytest.mark.parametrize(
     "endpoint,environment",
     [
-        ("https://overpass-api.de/api/interpreter", "production"),
+        (None, "production"),
         ("https://fixture.example/osm", "custom"),
     ],
 )
@@ -31,7 +31,9 @@ async def test_road_inspection_reads_production_geometry_without_write_tools(
 
         async def fixture_read(self, request):
             assert request.method == "POST"
-            assert str(request.url) == os.environ["OSM_OVERPASS_URL"]
+            assert str(request.url) == os.environ.get(
+                "OSM_OVERPASS_URL", "https://overpass.nextgis.com/api/interpreter"
+            )
             query = parse_qs(request.content.decode())["data"][0]
             assert 'way["highway"](' in query and "out meta geom 1001" in query
             assert "trkpt" not in query
@@ -56,7 +58,7 @@ async def test_road_inspection_reads_production_geometry_without_write_tools(
         env={
             "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
             "OSM_TOOL_PROFILE": "road-inspection",
-            "OSM_OVERPASS_URL": endpoint,
+            **({"OSM_OVERPASS_URL": endpoint} if endpoint is not None else {}),
             "OSM_USE_DEV_API": "true",
             "OSM_WRITE_PROFILE": "expert",
             "OSM_PROPOSAL_DB_PATH": str(db),
@@ -142,7 +144,9 @@ async def test_road_inspection_reads_production_geometry_without_write_tools(
                 )
                 assert result["environment"] == environment
                 assert result["provider"] == "Overpass"
-                assert result["api_target"] == endpoint
+                assert result["api_target"] == (
+                    endpoint or "https://overpass.nextgis.com/api/interpreter"
+                )
                 assert result["data_timestamp"] == "2026-01-01T00:00:00Z"
                 assert "© OpenStreetMap contributors" in result["attribution"]
                 assert (

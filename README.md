@@ -127,6 +127,7 @@ Never treat one GPS trace as ground truth.
 
 ## Detailed guides
 
+[Use cases and MCP call examples](docs/use-cases.md) ·
 [Full guide and examples](docs/README.md) ·
 [Nearby search](docs/NEARBY_SEARCH.md) ·
 [Optional Valhalla](docs/VALHALLA.md) ·

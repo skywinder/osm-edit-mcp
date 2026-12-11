@@ -117,8 +117,10 @@ with `code`, `retryable` and `retry_after_seconds`. Schema validation uses the M
 SDK's standard tool error. A timeout is never reported as zero matches.
 
 `OSM_OVERPASS_URL` and `OSM_NOMINATIM_URL` can be set in the process environment or
-an explicit private `OSM_EDIT_MCP_ENV_FILE`. Defaults are the public Overpass
-interpreter and Nominatim base URL. URLs must be HTTP(S) without credentials.
+an explicit private `OSM_EDIT_MCP_ENV_FILE`. The default Overpass interpreter is
+`https://overpass.nextgis.com/api/interpreter`. Geocoding defaults to the public
+Nominatim service. URLs must be HTTP(S) without credentials. Update a stale
+`OSM_OVERPASS_URL` override and reconnect the MCP client to pick up the change.
 
 - Overpass: one sequence per process, at most three attempts; 30 seconds per HTTP
   request and 35 seconds total including queue/retries. Complete raw responses

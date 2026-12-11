@@ -77,7 +77,8 @@ way's ID, version, tags, distance metrics and GeoJSON LineString. The result
 includes the provider endpoint, environment, available data timestamp and
 attribution. Display that attribution beside the candidate geometry. The server
 sends the search bounding box to Overpass, which serves a periodically updated
-copy of the production map. Set `OSM_OVERPASS_URL` to use another instance.
+copy of the production map. The default instance is NextGIS. Set
+`OSM_OVERPASS_URL` to use another instance.
 Custom instances are identified in the result. Keep each range within 0.25
 degrees of latitude and longitude and narrow it if more than 1,000 ways match.
 Each ranked list is limited to 4,000 road coordinates and 128 KiB of candidate

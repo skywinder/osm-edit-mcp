@@ -14,6 +14,7 @@ In a local terminal, register the released server:
 ```bash
 hermes mcp add osm-places --command uvx --connect-timeout 120 \
   --env OSM_TOOL_PROFILE=discovery \
+  --env OSM_OVERPASS_URL=https://overpass.nextgis.com/api/interpreter \
   --args --from osm-edit-mcp==0.2.2 osm-edit-mcp
 ```
 
@@ -32,6 +33,16 @@ MCP session. Reconnect the active host using its supported MCP reload workflow,
 then call resolve → nearby search → details there. Alternatively, use the
 general guide's diagnostic helper with the same server record for a separate
 functional check. Do not mistake that new process for the active host.
+
+### Update the Overpass provider
+
+For an existing entry, set `OSM_OVERPASS_URL` to
+`https://overpass.nextgis.com/api/interpreter` in the entry's `env` mapping.
+If the entry reads a private environment file through `OSM_EDIT_MCP_ENV_FILE`,
+set the variable there and remove any conflicting override from the entry.
+Reconnect Hermes so the new subprocess reads the updated value. Verify with
+`search_nearby_places` followed by `get_place_details` using a returned
+`place_ref`. Check `data_timestamp` for the age of the Overpass snapshot.
 
 ## Editing, when requested
 

@@ -7,6 +7,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Use the NextGIS Overpass interpreter by default. `OSM_OVERPASS_URL` still
+  supports selecting a different instance.
+
 ## [0.8.0] - 2026-12-11
 
 ### Added

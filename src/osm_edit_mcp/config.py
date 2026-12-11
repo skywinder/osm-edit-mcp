@@ -15,7 +15,7 @@ from ._version import __version__
 
 PRODUCTION_API_BASE_URL = "https://api.openstreetmap.org/api/0.6"
 DEVELOPMENT_API_BASE_URL = "https://api06.dev.openstreetmap.org/api/0.6"
-DEFAULT_OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+DEFAULT_OVERPASS_URL = "https://overpass.nextgis.com/api/interpreter"
 
 
 def validated_env_file(value: str | None) -> Path | None:
