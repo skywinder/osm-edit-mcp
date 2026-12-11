@@ -52,7 +52,8 @@ def _distance(a: Point, b: Point) -> float:
 
 def _role(node: Record) -> str | None:
     tags = node.get("tags", {})
-    if node.get("type", "node") != "node" or tags.get("bus") == "no":
+    kind = node.get("type", "node")
+    if kind not in {"node", "way", "relation"} or tags.get("bus") == "no":
         return None
     highway, pt = tags.get("highway"), tags.get("public_transport")
     if (
@@ -68,7 +69,7 @@ def _role(node: Record) -> str | None:
     ):
         return None
     if pt == "stop_position":
-        return "stop"
+        return "stop" if kind == "node" else None
     if pt == "platform" or highway in {"bus_stop", "platform"}:
         return "platform"
     return None
@@ -82,7 +83,7 @@ def match_stop_candidates(
     radius_m: float = 50,
     limit: int = 5,
 ) -> list[Record]:
-    """Rank existing nodes around a surveyed point without relying on their names."""
+    """Rank existing boarding objects around a surveyed point without relying on their names."""
     validate_point(lat, lon)
     bounded_integer(limit, "limit", 20)
     if not 0 < radius_m <= 500 or len(candidates) > 10000:
@@ -93,15 +94,33 @@ def match_stop_candidates(
     seen = set()
     for node in candidates:
         role = _role(node)
-        if not role or node["id"] in seen:
+        key = (node.get("type", "node"), node["id"])
+        if not role or key in seen:
             continue
-        seen.add(node["id"])
+        seen.add(key)
         point = _point(node)
-        distance = _distance((lat, lon), point)
+        shape = node.get("geometry")
+        if shape and shape["type"] == "MultiPolygon":
+            distance = min(
+                geometry_distance(
+                    {"type": "Polygon", "coordinates": polygon}, (lat, lon)
+                )
+                for polygon in shape["coordinates"]
+            )
+        else:
+            distance = (
+                geometry_distance(shape, (lat, lon))
+                if shape
+                else _distance((lat, lon), point)
+            )
         if distance <= radius_m:
             matches.append(
                 {
                     "id": node["id"],
+                    "type": key[0],
+                    "stop_member": {"type": key[0], "ref": key[1]},
+                    "stop_area_ids": node.get("stop_area_ids", []),
+                    **({"geometry": shape} if shape else {}),
                     "name": node.get("tags", {}).get("name"),
                     "lat": point[0],
                     "lon": point[1],
@@ -109,7 +128,9 @@ def match_stop_candidates(
                     "distance_m": round(distance, 2),
                 }
             )
-    return sorted(matches, key=lambda item: (item["distance_m"], item["id"]))[:limit]
+    return sorted(
+        matches, key=lambda item: (item["distance_m"], item["id"], item["type"])
+    )[:limit]
 
 
 def _access(tags: Record, direction: str) -> str | None:
@@ -403,7 +424,7 @@ def _locate(
         role = _role(node)
         if not role:
             raise ValueError(
-                f"Node {stop_id} is not a mapped bus platform or stop position"
+                f"{node.get('type', 'node')}/{stop_id} is not a mapped bus platform or stop position"
             )
         if role == "stop":
             visits = positions.get(stop_id, [])
@@ -511,17 +532,23 @@ def validate_route_geometry(
     *,
     driving_side: str = "right",
     max_stop_distance_m: float = 50,
+    boarding_objects: Sequence[Record] | None = None,
 ) -> Record:
     """Check an ordered way and node selection, without inferring transit service."""
-    if not 1 <= len(way_ids) <= 1000 or not 2 <= len(stop_ids) <= 250:
-        raise ValueError("Provide 1–1000 ordered ways and 2–250 ordered stop nodes")
+    stop_count = len(stop_ids) if boarding_objects is None else len(boarding_objects)
+    if not 1 <= len(way_ids) <= 1000 or not 2 <= stop_count <= 250:
+        raise ValueError("Provide 1–1000 ordered ways and 2–250 ordered stop members")
     if driving_side not in {"left", "right"} or not 0 < max_stop_distance_m <= 200:
         raise ValueError(
             "Choose right or left driving side and a stop radius of at most 200 m"
         )
     try:
         ordered = [ways[ref] for ref in way_ids]
-        stops = [nodes[ref] for ref in stop_ids]
+        stops = (
+            [nodes[ref] for ref in stop_ids]
+            if boarding_objects is None
+            else list(boarding_objects)
+        )
     except KeyError as exc:
         raise ValueError(f"Missing selected OSM object {exc.args[0]}") from exc
     if sum(len(way.get("nodes", [])) for way in ordered) > 50_000:

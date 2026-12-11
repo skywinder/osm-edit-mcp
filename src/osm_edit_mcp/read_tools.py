@@ -275,6 +275,8 @@ async def get_server_info() -> Dict[str, Any]:
                     "preview_bus_route",
                     "preview_bus_route_update",
                     "preview_bus_route_master",
+                    "preview_bus_route_master_update",
+                    "preview_bus_stop_area",
                     "preview_bus_way_split",
                     "preview_node_tag_edit",
                     "preview_node_create",

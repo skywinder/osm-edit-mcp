@@ -174,6 +174,7 @@ def test_multiple_pairs_opposite_side_and_exclusions_are_reported():
             {
                 "part": 0,
                 "node_id": 10 + i,
+                "stop_member": {"type": "node", "ref": 10 + i},
                 "name": "",
                 "lat": 0,
                 "lon": lon,
@@ -189,7 +190,8 @@ def test_multiple_pairs_opposite_side_and_exclusions_are_reported():
         "ambiguous": [],
         "excluded": visits[2:],
     }
-    result = returning._pair_stops(list(nodes), nodes, corridor_data, 20)
+    typed = {("node", ref): node for ref, node in nodes.items()}
+    result = returning._pair_stops(list(typed), typed, corridor_data, 20)
     assert [s["pair_status"] for s in result["outward_stops"]] == [
         "ambiguous",
         "ambiguous",

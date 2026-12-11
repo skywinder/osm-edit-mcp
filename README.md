@@ -21,13 +21,13 @@ isolated POI node in the same upload.
 
 Compare up to ten GPX selections in the read-only
 road inspection profile. Inspect distances between traces and keep track of
-the ones you exclude. [GPX comparison guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.7.1/docs/README.md#read-only-road-inspection)
+the ones you exclude. [GPX comparison guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.8.0/docs/README.md#read-only-road-inspection)
 
 To map a bus route, compare nearby road segments in iD, replay the mapper's
 choice and find existing stops in travel order. Compare the independently
-observed return journey, update an existing direction in place, or group
-reviewed directions into a bus route master.
-[Bus mapping guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.7.1/docs/bus-routes.md) · [Dushanbe example](https://github.com/skywinder/osm-edit-mcp/tree/v0.7.1/examples/dushanbe-bus-1)
+observed return journey, update an existing direction in place, and review platform lines, areas and
+stop areas. Group reviewed directions into a bus route master or update an existing one.
+[Bus mapping guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.8.0/docs/bus-routes.md) · [Dushanbe example](https://github.com/skywinder/osm-edit-mcp/tree/v0.8.0/examples/dushanbe-bus-1)
 
 For POI edits, the server guides assistants to use specific, verifiable OSM tags
 instead of promotional or redundant descriptions. For example, juice

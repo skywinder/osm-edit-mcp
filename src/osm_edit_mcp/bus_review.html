@@ -140,7 +140,7 @@ function choiceButton(label, pressed, activate) {
 
 function collectionLines(collection, color) {
   return (collection?.features ?? []).filter(f => f.geometry?.type === 'LineString')
-    .map(f => ({points: f.geometry.coordinates, color}));
+    .map(f => ({points: f.geometry.coordinates, color: f.properties?.feature === 'platform_geometry' ? '#237965' : color}));
 }
 
 function action(id, label, callback) {
@@ -229,7 +229,9 @@ function showRoads(data) {
 
 const stopGroups = {candidates: 'Candidate', ambiguous: 'Ambiguous', opposite: 'Opposite side', excluded: 'Excluded'};
 const stopColors = {candidates: '#237965', ambiguous: '#b45b18', opposite: '#73629d', excluded: '#7e8687'};
-const stopKey = row => [row.part, row.along_m, row.node_id, row.role].join(':');
+const stopRef = row => row.stop_member ?? {type: 'node', ref: row.node_id};
+const sameRef = (a, b) => a.type === b.type && a.ref === b.ref;
+const stopKey = row => [row.part, row.along_m, stopRef(row).type, stopRef(row).ref, row.role].join(':');
 
 function showStops(data) {
   get('title').textContent = 'Bus stop review';
@@ -241,7 +243,9 @@ function showStops(data) {
   const marks = stops.map(({row, group}) => {
     const key = stopKey(row);
     const active = state.selected === key;
-    const name = row.name || 'OSM node ' + row.node_id;
+    const ref = stopRef(row);
+    const labelRef = ref.type + '/' + ref.ref;
+    const name = row.name || labelRef;
     const label = name + ' · ' + stopGroups[group] + ' · ' + row.along_m + ' m';
     const activate = () => {
       state.selected = key;
@@ -250,7 +254,8 @@ function showStops(data) {
     };
     choiceButton((state.includedStops.has(key) ? '✓ ' : '') + label, active, activate);
     if (active) {
-      get('selected').textContent = 'Node ' + row.node_id + ' · ' + row.role;
+      const areas = row.stop_area_ids?.length ? ' · stop_area ' + row.stop_area_ids.join(', ') : '';
+      get('selected').textContent = labelRef + ' · ' + row.role + areas;
       if (group !== 'excluded') {
         const isIncluded = state.includedStops.has(key);
         action('action', isIncluded ? 'Remove from reviewed stops' : 'Keep this visit', () => {
@@ -261,10 +266,14 @@ function showStops(data) {
         });
         get('action').disabled = Boolean(state.pending);
       }
-      const excluded = (data.excluded_node_ids ?? []).filter(id => id !== row.node_id);
-      if (group !== 'excluded') excluded.push(row.node_id);
+      const exclusions = data.excluded_stop_members ??
+        (data.excluded_node_ids ?? []).map(id => ({type: 'node', ref: id}));
+      const excluded = exclusions.filter(item => !sameRef(item, ref));
+      if (group !== 'excluded') excluded.push(ref);
       action('restore', group === 'excluded' ? 'Restore and recalculate' : 'Exclude and recalculate', () => {
-        recalculate('suggest_bus_route_stops', {...state.arguments, excluded_node_ids: excluded});
+        const {excluded_node_ids, ...args} = state.arguments;
+        recalculate('suggest_bus_route_stops', {...args, excluded_stop_members: excluded});
+
       });
     }
     return {points: [[row.lon, row.lat]], color: stopColors[group], active, label, activate};
@@ -274,9 +283,11 @@ function showStops(data) {
   const kept = stops.filter(({row, group}) => group !== 'excluded' && state.includedStops.has(stopKey(row)));
   if (kept.length || state.previous) {
     showDiff('Reviewed stop IDs and exclusions', {
-      stop_ids: kept.map(({row}) => row.node_id),
+      stop_members: kept.map(({row}) => stopRef(row)),
+      ...(kept.every(({row}) => stopRef(row).type === 'node') ? {stop_ids: kept.map(({row}) => stopRef(row).ref)} : {}),
+      excluded_stop_members: data.excluded_stop_members,
       excluded_node_ids: data.excluded_node_ids,
-      ...(state.previous ? {excluded_before: state.previous.excluded_node_ids} : {}),
+      ...(state.previous ? {excluded_before: state.previous.excluded_stop_members ?? state.previous.excluded_node_ids} : {}),
     });
   }
 }
@@ -292,15 +303,23 @@ function showPreview(data) {
     if (feature.geometry?.type !== 'Point') continue;
     const item = feature.properties;
     const key = marks.length;
-    const label = [item.stop_sequence, item.name || item.label || (item.node_id ? 'OSM node ' + item.node_id : '')]
+    const ref = stopRef(item);
+    const label = [item.stop_sequence, item.name || item.label || (ref.ref ? ref.type + '/' + ref.ref : '')]
       .filter(Boolean).join(' · ');
     const activate = () => { state.selected = key; render(); get('choices').children[key]?.focus(); };
     const active = state.selected === key;
     choiceButton(label, active, activate);
     marks.push({points: [feature.geometry.coordinates], color: item.reason ? '#b45b18' : '#237965', active, label, activate});
-    if (active) get('selected').textContent = item.reason || 'Node ' + item.node_id;
+    if (active) get('selected').textContent = item.reason || ref.type + '/' + ref.ref;
   }
-  draw(collectionLines(collection, '#185d9d'), marks.sort((a, b) => Number(a.active) - Number(b.active)));
+  const platformOutlines = (collection?.features ?? []).flatMap(feature => {
+    const geometry = feature.geometry;
+    if (geometry?.type === 'Polygon') return geometry.coordinates;
+    if (geometry?.type === 'MultiPolygon') return geometry.coordinates.flat();
+    return [];
+  }).map(points => ({points, color: '#237965'}));
+  draw([...collectionLines(collection, '#185d9d'), ...platformOutlines],
+    marks.sort((a, b) => Number(a.active) - Number(b.active)));
   showDiff(data.changes ? 'Exact tag and member changes' : 'Proposed tags and ordered members', {
     ...(data.changes ?? {tags: data.relation_tags, members: data.members}),
     ...(data.proposal_digest ? {proposal_digest: data.proposal_digest} : {}),

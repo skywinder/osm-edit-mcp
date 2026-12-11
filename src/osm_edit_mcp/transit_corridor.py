@@ -16,12 +16,19 @@ from .http_client import get_public_client
 from .overpass import overpass
 from .place_features import ATTRIBUTION
 from .track_tools import Point, _expanded_bbox, _haversine_m, _resolve_track_selection
-from .transit_data import element_tags
 from .transit_geometry import Edge, _edges, _role
 from .transit_match import MAX_GAP_M, MAX_PREVIEW_POINTS, Provider, SurveyPoint
+from .transit_platforms import (
+    StopKey,
+    StopRef,
+    map_stops,
+    stop_keys,
+    stops_from_elements,
+)
 from .transit_review import BUS_REVIEW_URI
 
 MAX_NODES = 3000
+MAX_MAP_ELEMENTS = 50000
 MAX_VISITS = 3000
 MAX_PROJECTIONS = 3_000_000
 MAX_WINDOWS = 80
@@ -201,19 +208,30 @@ async def _stop_nodes(
                 [
                     f'node["public_transport"~"^(platform|stop_position)$"]({bounds});',
                     f'node["highway"~"^(bus_stop|platform)$"]({bounds});',
+                    f'nwr["public_transport"="platform"]({bounds});',
+                    f'way["highway"="platform"]({bounds});',
                 ]
             )
         query = (
-            f'[out:json][timeout:25];({"".join(statements)});out body {MAX_NODES+1};'
+            f'[out:json][timeout:25];({"".join(statements)})->.boarding;'
+            "(way.boarding;way(r.boarding);)->.platformways;"
+            "(.boarding;.platformways;node(w.platformways);"
+            'rel(bn.boarding)["public_transport"="stop_area"];'
+            'rel(bw.boarding)["public_transport"="stop_area"];'
+            'rel(br.boarding)["public_transport"="stop_area"];);'
+            f"out body {MAX_MAP_ELEMENTS+1};"
         )
         response = await overpass.execute(query)
-        nodes = response["elements"]
+        elements = response["elements"]
+        if len(elements) > MAX_MAP_ELEMENTS:
+            raise ValueError("Too much platform geometry; select a shorter trace")
+        nodes = stops_from_elements(elements)
         source.update(
             provider="Overpass",
             data_timestamp=response.get("osm3s", {}).get("timestamp_osm_base"),
         )
     else:
-        unique: dict[int, dict[str, Any]] = {}
+        unique: dict[StopKey, dict[str, Any]] = {}
         async with get_public_client() as client:
 
             async def fetch(box: tuple[float, ...]) -> list[dict[str, Any]]:
@@ -224,27 +242,20 @@ async def _stop_nodes(
                 )
                 response.raise_for_status()
                 root = parse_xml(response.text)
-                if root.tag != "osm":
-                    raise ValueError("Incomplete OSM map response")
-                results = []
-                for n in root.findall("node"):
-                    if n.find("tag") is None or n.get("visible") == "false":
-                        continue
-                    item = {
-                        "id": int(n.attrib["id"]),
-                        "lat": float(n.attrib["lat"]),
-                        "lon": float(n.attrib["lon"]),
-                        "tags": element_tags(n),
-                    }
-                    if _role(item):
-                        results.append(item)
-                return results
+                return map_stops(root)
 
             for offset in range(0, len(boxes), 2):
                 for group in await asyncio.gather(
                     *(fetch(box) for box in boxes[offset : offset + 2])
                 ):
-                    unique.update((item["id"], item) for item in group)
+                    for item in group:
+                        key = (item["type"], item["id"])
+                        prior = unique.get(key)
+                        if prior is not None:
+                            item["stop_area_ids"] = sorted(
+                                set(prior["stop_area_ids"]) | set(item["stop_area_ids"])
+                            )
+                        unique[key] = item
                 if len(unique) > MAX_NODES:
                     raise ValueError(
                         "Too many mapped stops in these windows; select a shorter trace"
@@ -330,12 +341,14 @@ def _analyze_stops(
     side: Side,
     radius: float,
     excluded: set[int],
+    excluded_members: set[StopKey] | None = None,
 ) -> dict[str, Any]:
     edge_count = sum(a != b for line in parts.values() for a, b in zip(line, line[1:]))
     if edge_count * len(nodes) > MAX_PROJECTIONS:
         raise ValueError(
             "Too many stop/segment projections; select a shorter trace or smaller radius"
         )
+    typed_exclusions = {("node", ref) for ref in excluded} | (excluded_members or set())
     groups: dict[str, list[dict[str, Any]]] = {
         "candidate": [],
         "ambiguous": [],
@@ -357,17 +370,20 @@ def _analyze_stops(
                 if visits_count > MAX_VISITS:
                     raise ValueError("Too many stop visits; select a shorter trace")
                 name = node.get("tags", {}).get("name", "")
+                kind, ref = node.get("type", "node"), node["id"]
                 row = {
                     **visit,
-                    "node_id": node["id"],
+                    **({"node_id": ref} if kind == "node" else {}),
+                    "stop_member": {"type": kind, "ref": ref},
+                    "stop_area_ids": node.get("stop_area_ids", []),
                     "role": role,
                     "name": name,
                     "lat": node["lat"],
                     "lon": node["lon"],
                     "part": part,
                     "along_m": round(distance_before + visit["along_m"], 2),
-                    "osm_url": f"{config.current_web_base_url}/node/{node['id']}",
-                    "excluded": node["id"] in excluded,
+                    "osm_url": f"{config.current_web_base_url}/{kind}/{ref}",
+                    "excluded": (kind, ref) in typed_exclusions,
                 }
                 groups["excluded" if row["excluded"] else row["status"]].append(row)
                 if role == "platform" and name:
@@ -378,21 +394,27 @@ def _analyze_stops(
             if item["status"] == "ambiguous":
                 continue
             opposite_ids = {
-                v["node_id"]
+                (v["stop_member"]["type"], v["stop_member"]["ref"])
                 for v in namesakes
-                if v["node_id"] != item["node_id"]
+                if v["stop_member"] != item["stop_member"]
                 and {v["status"], item["status"]} == {"candidate", "opposite"}
                 and abs(v["along_m"] - item["along_m"]) <= 150
             }
             if opposite_ids:
-                item["nearby_same_name_opposite_node_ids"] = sorted(opposite_ids)
+                item["nearby_same_name_opposite_members"] = [
+                    {"type": kind, "ref": ref} for kind, ref in sorted(opposite_ids)
+                ]
+                node_ids = sorted(ref for kind, ref in opposite_ids if kind == "node")
+                if node_ids:
+                    item["nearby_same_name_opposite_node_ids"] = node_ids
     for group in groups.values():
         group.sort(
             key=lambda row: (
                 row["part"],
                 row["along_m"],
                 row["distance_m"],
-                row["node_id"],
+                row["stop_member"]["type"],
+                row["stop_member"]["ref"],
             )
         )
     return {
@@ -400,7 +422,12 @@ def _analyze_stops(
         "ambiguous": groups["ambiguous"],
         "opposite": groups["opposite"],
         "excluded": groups["excluded"],
-        "excluded_node_ids": sorted(excluded),
+        "excluded_node_ids": sorted(
+            ref for kind, ref in typed_exclusions if kind == "node"
+        ),
+        "excluded_stop_members": [
+            {"type": kind, "ref": ref} for kind, ref in sorted(typed_exclusions)
+        ],
         "gaps": gaps,
         "covered_distance_m": round(distance_before, 2),
         "part_count": len(parts),
@@ -431,8 +458,11 @@ async def suggest_bus_route_stops(
     ] = None,
     provider: Provider = "auto",
     matched_geojson: Optional[dict[str, Any]] = None,
+    excluded_stop_members: (
+        Annotated[list[StopRef], Field(max_length=250)] | None
+    ) = None,
 ) -> dict[str, Any]:
-    """Find existing stop nodes along one directed trace, with local names and OSM IDs.
+    """Find existing stops and platform geometries along one directed trace, with local names and OSM IDs.
     Supply exactly one of ordered lat/lon points, a GPX selection_id, or the full
     matched_geojson FeatureCollection from suggest_bus_route_ways. Each matched
     LineString is searched in travel order and retains its part number. along_m
@@ -470,9 +500,18 @@ async def suggest_bus_route_stops(
             type(i) is not int or i <= 0 for i in exclusions
         ):
             raise ValueError("Provide at most 250 positive OSM node IDs for exclusion")
+        typed_exclusions = set(stop_keys(None, excluded_stop_members) or [])
+        if len(typed_exclusions | {("node", ref) for ref in exclusions}) > 250:
+            raise ValueError("Exclude at most 250 distinct stop objects")
         nodes, source = await _stop_nodes(parts, radius_m, provider)
         data = _analyze_stops(
-            parts, gaps, nodes, driving_side, radius_m, set(exclusions)
+            parts,
+            gaps,
+            nodes,
+            driving_side,
+            radius_m,
+            set(exclusions),
+            typed_exclusions,
         )
         review_lines = []
         if sum(map(len, parts.values())) <= MAX_PREVIEW_POINTS:
