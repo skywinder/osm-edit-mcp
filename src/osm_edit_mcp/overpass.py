@@ -74,6 +74,7 @@ class OverpassExecutor:
                     retry_after_seconds=remaining,
                 )
             async with self.client_factory() as client:
+                retried_duplicate = False
                 for attempt in range(3):
                     try:
                         response = await asyncio.wait_for(
@@ -113,7 +114,35 @@ class OverpassExecutor:
                         await self.sleep(delay)
                         continue
                     response.raise_for_status()
-                    data = response.json()
+                    try:
+                        data = response.json()
+                    except ValueError as exc:
+                        if b"::duplicate_query" in response.content:
+                            # Our queries declare a 25-second execution window.
+                            # Wait for the dispatcher to expire the earlier request.
+                            delay = max(
+                                26.0,
+                                retry_after(
+                                    response.headers.get("Retry-After"),
+                                    self.wall_clock(),
+                                )
+                                or 0.0,
+                            )
+                            if not retried_duplicate and attempt < 2 and delay <= 30:
+                                retried_duplicate = True
+                                await self.sleep(delay)
+                                continue
+                            raise DiscoveryError(
+                                "Overpass is suppressing an identical query; retry later",
+                                "duplicate_query",
+                                retryable=True,
+                                retry_after_seconds=delay,
+                            ) from exc
+                        raise DiscoveryError(
+                            "Overpass returned a non-JSON response; retry later",
+                            "invalid_upstream_response",
+                            retryable=True,
+                        ) from exc
                     if (
                         not isinstance(data, dict)
                         or data.get("remark")

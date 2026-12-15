@@ -7,6 +7,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Retry an Overpass duplicate query after its execution window and report
+  non-JSON provider errors as upstream failures.
+
 ## [0.8.1] - 2026-12-15
 
 ### Changed

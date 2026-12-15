@@ -54,6 +54,58 @@ async def test_overpass_cooldown_survives_failure_and_allows_cached_results():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_overpass_retries_html_duplicate_once(recovers):
+    responses = [
+        b"<html>Dispatcher_Client::request_read_and_idx::duplicate_query</html>"
+    ]
+    responses.append(b'{"elements":[]}' if recovers else responses[0])
+    requests, delays = [], []
+
+    def handler(request):
+        requests.append(request.content)
+        return httpx.Response(200, content=responses.pop(0))
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    executor = OverpassExecutor(
+        sleep=sleep,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ),
+    )
+    if recovers:
+        assert await executor.execute("original query") == {"elements": []}
+        assert await executor.execute("original query") == {"elements": []}
+    else:
+        with pytest.raises(DiscoveryError) as raised:
+            await executor.execute("original query")
+        assert raised.value.code == "duplicate_query"
+        assert raised.value.retryable
+        assert raised.value.retry_after_seconds == 26
+        assert not executor.cache
+    assert delays == [26]
+    assert len(requests) == 2 and requests[0] == requests[1]
+
+
+@pytest.mark.asyncio
+async def test_overpass_non_json_is_an_upstream_error():
+    executor = OverpassExecutor(
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, content=b"<html>Unavailable</html>")
+            )
+        ),
+    )
+    with pytest.raises(DiscoveryError) as raised:
+        await executor.execute("query")
+    assert raised.value.code == "invalid_upstream_response"
+    assert raised.value.retryable
+    assert not executor.cache
+
+
+@pytest.mark.asyncio
 async def test_nominatim_serializes_caches_and_respects_cooldown():
     now, starts = [0.0], []
 

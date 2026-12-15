@@ -124,7 +124,10 @@ Nominatim service. URLs must be HTTP(S) without credentials. Update a stale
 
 - Overpass: one sequence per process, at most three attempts; 30 seconds per HTTP
   request and 35 seconds total including queue/retries. Complete raw responses
-  cached for 30 seconds, up to 32 queries. Partial responses fail.
+  cached for 30 seconds, up to 32 queries. Partial responses fail. An HTML
+  `duplicate_query` response triggers one delayed retry of the same query
+  within the existing time budget. Other non-JSON responses surface as upstream
+  errors.
 - Nominatim: one request/second per process, no automatic retries; 15 seconds total
   including queue, 10 seconds per request; cache 300 seconds/64 queries.
 - Cooldowns persist across calls, including failed/cancelled requests. Cached
