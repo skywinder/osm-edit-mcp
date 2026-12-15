@@ -7,6 +7,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
 ### Changed
 
 - Use the NextGIS Overpass interpreter by default. `OSM_OVERPASS_URL` still
