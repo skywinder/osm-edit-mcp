@@ -14,10 +14,10 @@ from .http_client import (
     get_authenticated_client,
     get_public_client,
 )
-from .proposal_store import TRANSIT_ACTIONS
-from .road_verification import verify_stored_road_upload
+from .proposal_store import TRANSIT_ACTIONS, StoredProposal, canonical_digest
+from .road_verification import verify_stored_upload
 from .token_store import load_oauth_token
-from .track_tools import _PROPOSAL_STORE, POI_CREATE_ACTIONS, _verify_diff_results
+from .track_tools import _PROPOSAL_STORE, POI_CREATE_ACTIONS
 from .valhalla import status as valhalla_status
 
 READ_ONLY = ToolAnnotations(
@@ -292,7 +292,11 @@ async def list_edit_proposals(
 
 @profile_tool(annotations=READ_ONLY)
 async def verify_osm_edit(proposal_id: str) -> Dict[str, Any]:
-    """Re-fetch every element recorded in an applied proposal receipt."""
+    """Verify an upload or reconcile saved evidence without repeating the write.
+
+    For an uncertain outcome, use the original API and account. A missing or
+    ambiguous mapping requires manual review. Never repeat the upload.
+    """
     proposal = _PROPOSAL_STORE.get(proposal_id, include_expired=True)
     if proposal is None:
         return {"success": False, "error": "Unknown proposal"}
@@ -304,14 +308,16 @@ async def verify_osm_edit(proposal_id: str) -> Dict[str, Any]:
         return await verify_transit_edit(proposal_id)
     if proposal.payload.get("action") in POI_CREATE_ACTIONS:
         from . import track_tools
-        from .proposal_store import canonical_digest
 
         if (
             canonical_digest(proposal.payload, proposal.api_target, proposal.osm_uid)
             != proposal.digest
         ):
             return {"success": False, "error": "Stored proposal digest mismatch"}
-        if proposal.status == "RECONCILE_REQUIRED" and proposal.changeset_id:
+        if (
+            proposal.status in {"APPLYING", "RECONCILE_REQUIRED"}
+            and proposal.changeset_id
+        ):
             if proposal.osm_uid is None:
                 return {"success": False, "error": "Unbound node-create proposal"}
             review = track_tools.Proposal(
@@ -332,8 +338,14 @@ async def verify_osm_edit(proposal_id: str) -> Dict[str, Any]:
             if reconciliation.get("status") != "reconciled":
                 return {
                     "success": False,
-                    "status": "RECONCILE_REQUIRED",
-                    "data": {"reconciliation": reconciliation},
+                    "status": proposal.status,
+                    "data": {
+                        **_changeset_info(proposal),
+                        "reconciliation": reconciliation,
+                    },
+                    "next_steps": [
+                        "Check the original changeset and verify again. Do not upload again."
+                    ],
                 }
             receipt = track_tools._node_create_receipt(
                 review, proposal.changeset_id, reconciliation
@@ -344,6 +356,7 @@ async def verify_osm_edit(proposal_id: str) -> Dict[str, Any]:
                 proposal.api_target,
                 int(proposal.osm_uid),
                 receipt,
+                allow_applying=proposal.status == "APPLYING",
             )
             track_tools._PROPOSALS.pop(proposal_id, None)
         if proposal.status != "APPLIED" or not proposal.receipt:
@@ -371,28 +384,98 @@ async def verify_osm_edit(proposal_id: str) -> Dict[str, Any]:
                 "verification": verification,
             },
         }
+    if proposal.status == "RECONCILE_REQUIRED":
+        return await _reconcile_versioned_upload(proposal)
     if proposal.status != "APPLIED" or not proposal.receipt:
         return {
             "success": False,
             "error": "Proposal is not applied",
             "status": proposal.status,
+            "data": _changeset_info(proposal),
         }
     async with get_public_client() as client:
-        if proposal.payload.get("action") == "node_tag_update":
-            verification = await _verify_diff_results(
-                client,
-                proposal.receipt.get("diff_results", []),
-                expected_nodes=proposal.payload.get("modify_nodes", []),
-            )
-        else:
-            verification = await verify_stored_road_upload(client, proposal)
+        verification = await verify_stored_upload(client, proposal)
     return {
         "success": verification["status"] == "verified",
-        "data": {
-            "proposal_id": proposal_id,
-            "changeset_url": proposal.receipt.get("changeset_url"),
-            "verification": verification,
-        },
+        "data": {**_changeset_info(proposal), "verification": verification},
+    }
+
+
+def _changeset_info(proposal: StoredProposal) -> Dict[str, Any]:
+    return {
+        "proposal_id": proposal.proposal_id,
+        "changeset_id": proposal.changeset_id,
+        "changeset_url": (
+            f"{config.current_web_base_url}/changeset/{proposal.changeset_id}"
+            if proposal.changeset_id
+            and proposal.api_target == config.current_api_base_url
+            else None
+        ),
+    }
+
+
+async def _reconcile_versioned_upload(proposal: StoredProposal) -> Dict[str, Any]:
+    """Only the exact historical versions can resolve a saved road or tag diff."""
+    info = _changeset_info(proposal)
+    receipt = proposal.receipt or {}
+    failure: Dict[str, Any] = {
+        "success": False,
+        "status": proposal.status,
+        "data": info,
+        "next_steps": [
+            "Inspect the original changeset. Do not repeat the upload.",
+            "Retry verify_osm_edit if historical readback was unavailable.",
+        ],
+    }
+    if (
+        not receipt.get("diff_results")
+        or not proposal.changeset_id
+        or not proposal.osm_uid
+        or canonical_digest(proposal.payload, proposal.api_target, proposal.osm_uid)
+        != proposal.digest
+    ):
+        return {
+            **failure,
+            "error": "Missing or inconsistent upload evidence. Manual review required.",
+        }
+    try:
+        async with get_authenticated_client() as client:
+            identity = await verify_write_identity(client)
+            if int(identity["user_id"]) != proposal.osm_uid:
+                raise PermissionError("Use the OSM account that reviewed this proposal")
+            verification = await verify_stored_upload(client, proposal)
+        if verification["status"] != "verified":
+            return {
+                **failure,
+                "error": "Historical readback could not confirm every approved operation",
+                "data": {**info, "verification": verification},
+            }
+        resolved = _PROPOSAL_STORE.record_reconciliation(
+            proposal.proposal_id,
+            proposal.digest,
+            config.current_api_base_url,
+            proposal.osm_uid,
+            {
+                **receipt,
+                **info,
+                "proposal_digest": proposal.digest,
+                "api_target": proposal.api_target,
+                "osm_uid": proposal.osm_uid,
+                "summary": proposal.payload.get("summary"),
+                "verification": verification,
+                "reconciliation": {
+                    "status": "reconciled",
+                    "evidence": "versioned readback",
+                },
+            },
+        )
+    except Exception as exc:
+        return {**failure, "error": describe_exception(exc)}
+    return {
+        "success": True,
+        "status": resolved.status,
+        "data": {**info, "verification": verification},
+        "message": "Verified the original upload against OSM history. No edit was sent.",
     }
 
 

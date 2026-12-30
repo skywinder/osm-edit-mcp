@@ -214,7 +214,15 @@ async def test_modified_node_verification_checks_exact_result(
     lat = "40.2" if bad_response == "wrong_coords" else node["lat"]
     tags = node["tags"] if bad_response != "wrong_tags" else {"amenity": "restaurant"}
     xml_node = ET.Element(
-        "node", {"id": "42", "version": "4", "lat": lat, "lon": node["lon"]}
+        "node",
+        {
+            "id": "42",
+            "version": "4",
+            "changeset": "123",
+            "visible": "true",
+            "lat": lat,
+            "lon": node["lon"],
+        },
     )
     for key, value in tags.items():
         ET.SubElement(xml_node, "tag", {"k": key, "v": value})
@@ -222,8 +230,8 @@ async def test_modified_node_verification_checks_exact_result(
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, text=xml))
     ) as client:
-        result = await track_tools._verify_diff_results(
-            client, diff, expected_nodes=[node]
+        result = await track_tools.verify_versioned_upload(
+            client, diff, track_tools._get_proposal(data["proposal_id"]).payload, 123
         )
     assert result["status"] == "verification_incomplete"
 
@@ -251,6 +259,8 @@ async def test_normal_apply_verifies_node_and_never_retries_upload(
             return httpx.Response(200, text="123")
         if request.url.path.endswith("/download"):
             return httpx.Response(200, text="<osmChange/>")
+        if uploaded:
+            assert request.url.path.endswith("/node/42/4")
         tags = dict(data["operations"]["modify_nodes"][0]["tags"])
         if not uploaded or wrong_tags:
             tags.pop("disused:amenity")
@@ -262,6 +272,8 @@ async def test_normal_apply_verifies_node_and_never_retries_upload(
             {
                 "id": "42",
                 "version": "4" if uploaded else "3",
+                "visible": "true",
+                "changeset": "123" if uploaded else "111",
                 "lat": "40.1234567",
                 "lon": "44.7654321",
             },
@@ -455,7 +467,7 @@ async def test_node_apply_retains_existing_identity_digest_and_expiry_gates(
     elif failure == "target":
         monkeypatch.setattr(track_tools.config, "osm_use_dev_api", False)
     elif failure == "expired":
-        track_tools._get_proposal(data["proposal_id"]).expires_at = 1
+        monkeypatch.setattr(track_tools.time, "time", lambda: data["expires_at_unix"])
     else:
 
         def handler(request):
@@ -502,3 +514,93 @@ def test_osm_change_serializes_existing_node_tag_update():
     assert node.find("tag").attrib == {"k": "disused:amenity", "v": "restaurant"}
     assert root.find("create") is None
     assert root.find("delete") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["exact", "wrong_changeset", "different_version", "cancel"]
+)
+async def test_tag_reconciliation_reads_the_approved_history_once_after_interruption(
+    node_client, monkeypatch, case
+):
+    import asyncio
+    from src.osm_edit_mcp import edit_tools
+
+    monkeypatch.setattr(track_tools.config, "osm_require_host_confirmation", False)
+    preview_result = await preview()
+    data = preview_result["data"]
+    assert data["confirmation_required"] is False
+    assert "disabled" in preview_result["message"]
+    calls = []
+    retrying = False
+
+    def handler(request):
+        calls.append(request)
+        path = request.url.path
+        if request.method == "POST":
+            return httpx.Response(
+                200,
+                text='<diffResult><node old_id="42" new_id="42" new_version="4"/></diffResult>',
+            )
+        if request.method == "PUT":
+            return httpx.Response(200, text="123")
+        if path.endswith("/download"):
+            return httpx.Response(200, text="<osmChange/>")
+        assert path.endswith("/node/42/4"), "The current version may already be v5"
+        if not retrying:
+            if case == "cancel":
+                raise asyncio.CancelledError()
+            return httpx.Response(503)
+        expected = data["operations"]["modify_nodes"][0]
+        root = ET.Element("osm")
+        node = ET.SubElement(
+            root,
+            "node",
+            {
+                "id": "42",
+                "visible": "true",
+                "changeset": "124" if case == "wrong_changeset" else "123",
+                "version": "5" if case == "different_version" else "4",
+                "lat": expected["lat"],
+                "lon": expected["lon"],
+            },
+        )
+        for k, v in expected["tags"].items():
+            ET.SubElement(node, "tag", {"k": k, "v": v})
+        return httpx.Response(200, text=ET.tostring(root, encoding="unicode"))
+
+    async def validated(*args):
+        pass
+
+    def client():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(track_tools, "_validate_proposal_versions", validated)
+    monkeypatch.setattr(track_tools, "get_authenticated_client", client)
+    monkeypatch.setattr(
+        track_tools, "load_oauth_token", lambda: {"access_token": "test"}
+    )
+    monkeypatch.setattr(edit_tools, "get_authenticated_client", client)
+    monkeypatch.setattr(
+        edit_tools, "verify_write_identity", track_tools.verify_write_identity
+    )
+    monkeypatch.setattr(edit_tools, "_PROPOSAL_STORE", track_tools._PROPOSAL_STORE)
+    apply = track_tools.apply_osm_edit(
+        data["proposal_id"], data["proposal_digest"], None
+    )
+    if case == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await apply
+    else:
+        assert (await apply)["proposal_status"] == "RECONCILE_REQUIRED"
+    stored = track_tools._PROPOSAL_STORE.get(data["proposal_id"])
+    assert stored.status == "RECONCILE_REQUIRED"
+    assert stored.receipt["diff_results"][0]["new_version"] == 4
+    retrying = True
+    verified = await edit_tools.verify_osm_edit(data["proposal_id"])
+    expected_success = case in {"exact", "cancel"}
+    assert verified["success"] is expected_success
+    assert verified["status"] == (
+        "APPLIED" if expected_success else "RECONCILE_REQUIRED"
+    )
+    assert sum(r.method == "POST" for r in calls) == 1

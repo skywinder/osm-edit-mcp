@@ -921,9 +921,9 @@ async def test_compatibility_apply_rejects_non_development_target(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_apply_rejects_expired_proposal():
+async def test_apply_rejects_expired_proposal(monkeypatch):
     proposal = track_tools._store_proposal({"blocking_issues": []})
-    proposal.expires_at = time.time() - 1
+    monkeypatch.setattr(time, "time", lambda: proposal.expires_at)
 
     result = await track_tools.apply_track_road_edit(
         proposal.proposal_id,
@@ -1522,3 +1522,66 @@ async def test_apply_osm_edit_fails_closed_when_host_cannot_elicit(monkeypatch):
 
     assert result["success"] is False
     assert result["error"] == "Host confirmation unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["restored", "missing", "wrong_account", "wrong_changeset"]
+)
+async def test_saved_road_diff_recovery_needs_matching_versions_and_identity(
+    road_upload, monkeypatch, case
+):
+    proposal, client = road_upload
+    original = client.get_responses["/way/201/1"]
+    client.get_responses["/way/201/1"] = FakeResponse(503)
+    if case == "missing":
+        client.post_response = FakeResponse(502)
+    result = await track_tools.apply_osm_edit(
+        proposal.proposal_id, proposal.digest, AcceptingContext(proposal.digest)
+    )
+    assert result["proposal_status"] == "RECONCILE_REQUIRED"
+    writes = list(client.puts)
+    reopened = ProposalStore(track_tools._PROPOSAL_STORE.path)
+    monkeypatch.setattr(track_tools, "_PROPOSAL_STORE", reopened)
+    monkeypatch.setattr(edit_tools, "_PROPOSAL_STORE", reopened)
+    monkeypatch.setattr(edit_tools, "get_authenticated_client", lambda: client)
+
+    async def identity(client):
+        return {"user_id": 456 if case == "wrong_account" else 123}
+
+    monkeypatch.setattr(edit_tools, "verify_write_identity", identity)
+    if case == "wrong_changeset":
+        original.text = original.text.replace('changeset="77"', 'changeset="88"')
+    client.get_responses["/way/201/1"] = original
+    result = await edit_tools.verify_osm_edit(proposal.proposal_id)
+    assert result["success"] == (case == "restored"), result
+    assert result["data"]["changeset_url"].endswith("/changeset/77")
+    stored = reopened.get(proposal.proposal_id)
+    if case == "restored":
+        assert stored.status == "APPLIED"
+        assert stored.receipt["verification"]["status"] == "verified"
+        assert (await edit_tools.verify_osm_edit(proposal.proposal_id))["success"]
+    else:
+        assert stored.status == "RECONCILE_REQUIRED"
+        assert "Do not repeat" in result["next_steps"][0]
+    assert len(client.posts) == 1 and client.puts == writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_blocked_road_has_no_confirmation_prompt(legacy):
+    proposal = track_tools._store_proposal(
+        {"action": "create", "blocking_issues": ["unresolved crossing"], "summary": {}}
+    )
+    context = AcceptingContext(proposal.digest)
+    if legacy:
+        result = await track_tools.apply_track_road_edit(
+            proposal.proposal_id, proposal.digest, True, context
+        )
+    else:
+        result = await track_tools.apply_osm_edit(
+            proposal.proposal_id, proposal.digest, context
+        )
+    assert not result["success"]
+    assert result["blocking_issues"] == ["unresolved crossing"]
+    assert not context.message
