@@ -52,14 +52,19 @@ uv run pytest tests/test_config.py
 
 # Check the MCP command, profiles and a synthetic preview without writing to OSM
 uv run --locked python scripts/smoke_test_mcp_package.py --command osm-edit-mcp
+
+# Run the bundled tests from a fresh source distribution with Python 3.11
+out=$(mktemp -d)
+uv build --no-build-isolation --sdist --out-dir "$out"
+bash scripts/check_sdist_tests.sh "$out"/*.tar.gz
 ```
 
 ### Live development checks
 
 **This optional command creates real test nodes on the official OSM development
 API.** Use a dedicated development account with write access only when you
-intend to create the test data. Standard installation checks use the offline
-commands above.
+intend to create the test data. Use the synthetic package test above to
+check the installation without contacting OSM.
 
 ```bash
 uv run --locked python test_comprehensive.py --allow-dev-writes

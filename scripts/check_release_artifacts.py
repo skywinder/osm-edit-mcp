@@ -167,7 +167,11 @@ def validate_sdist(sdist: Path, project: dict[str, Any]) -> None:
             raise SystemExit("sdist is missing lhm.plugin.json")
         for test_helper in (
             "oauth_auth.py",
+            "scripts/check_lobehub_manifest.py",
+            "scripts/check_mcp_connection.py",
+            "scripts/check_release_artifacts.py",
             "scripts/security_audit.py",
+            "test_comprehensive.py",
             "web_server.py",
         ):
             if test_helper not in relative_names:

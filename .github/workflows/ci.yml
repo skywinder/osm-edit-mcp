@@ -198,6 +198,9 @@ jobs:
             scripts/smoke_test_mcp_package.py \
             --command "${RUNNER_TEMP}/sdist-smoke/bin/osm-edit-mcp"
 
+      - name: Test the unpacked source distribution
+        run: bash scripts/check_sdist_tests.sh dist/*.tar.gz
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
