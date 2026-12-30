@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>OSM Edit MCP review checks</title>
+<style>
+  body { margin: 18px; color: #18302d; background: #f3f6f5; font: 15px system-ui }
+  iframe { display: block; border: 1px solid #cbd8d4; background: white }
+  main { display: flex; flex-wrap: wrap; gap: 16px }
+  #status { font-weight: 600 }
+</style>
+<h1>Review checks on synthetic data</h1>
+<p id="status" role="status">Running…</p>
+<main>
+  <iframe id="bus" width="320" height="620" title="Bus route review"></iframe>
+  <iframe id="trace" width="320" height="620" title="GPX trace review"></iframe>
+  <ol></ol>
+</main>
+<script>
+const statusLine = document.querySelector('#status');
+const calls = [];
+const bus = document.querySelector('#bus'), trace = document.querySelector('#trace');
+const send = (frame, msg) => frame.contentWindow.postMessage({jsonrpc: '2.0', ...msg}, location.origin);
+const notify = (frame, name, params) => send(frame, {method: 'ui/notifications/' + name, params});
+const result = (frame, value) => notify(frame, 'tool-result', {structuredContent: {result: value}});
+const find = (frame, selector) => frame.contentDocument.querySelector(selector);
+const fits = frame => frame.contentDocument.documentElement.scrollWidth <= frame.clientWidth;
+const load = (frame, file) => new Promise(resolve => {
+  frame.onload = resolve;
+  frame.src = '../../src/osm_edit_mcp/' + file;
+});
+async function check(label, condition) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (condition()) {
+      const item = document.createElement('li');
+      item.textContent = label;
+      document.querySelector('ol').append(item);
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error(label);
+}
+window.addEventListener('message', event => {
+  if (event.origin !== location.origin || event.source !== bus.contentWindow) return;
+  if (event.data?.method === 'tools/call') calls.push(event.data);
+});
+
+const stops = {success: true, data: {
+  candidates: [{node_id: 12, name: 'Market', role: 'platform', lat: 1, lon: 1, part: 1, along_m: 2}],
+  excluded: [], opposite: [], ambiguous: [], part_count: 1, review_lines: [[[1, 1], [1.01, 1.01]]],
+}};
+const comparison = {success: true, data: {
+  traces: [{selection_id: 'a', included: true, source: null},
+           {selection_id: 'b', included: false, source: 'long'.repeat(18) + '.gpx'}],
+  geojson: {features: [1, 1.002].map(x => ({geometry: {coordinates: [[x, 1], [1.01, 1.01]]}}))},
+  distance_method: 'Synthetic example',
+  pairwise_disagreement: [{selection_ids: ['a', 'b'], mean_distance_m: 2, max_distance_m: 3}],
+}};
+
+async function run() {
+  await Promise.all([load(bus, 'bus_review.html'), load(trace, 'trace_view.html')]);
+  notify(bus, 'tool-input', {arguments: {selection_id: 'a'}});
+  result(bus, stops);
+  await check('Stops fit a 320px view', () => find(bus, '#choices button') && fits(bus));
+  find(bus, 'svg circle').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'}));
+  await check('Keyboard selection focuses the action', () =>
+    bus.contentDocument.activeElement === find(bus, '#action'));
+  find(bus, '#action').click();
+  await check('Review records the visit', () => find(bus, '#diff').textContent.includes('12'));
+  find(bus, '#restore').click();
+  await check('Recalculation uses the correct selection', () =>
+    calls[0]?.params.arguments.selection_id === 'a' && calls[0].params.arguments.excluded_stop_members[0].ref === 12);
+  send(bus, {id: calls[0].id, error: {code: -32603, message: 'No connection.'}});
+  await check('Failed recalculation labels prior data', () =>
+    find(bus, '#notice').textContent.includes('last successful') && !find(bus, '#restore').disabled);
+  find(bus, '#restore').click();
+  await check('Retry is available', () => calls.length === 2);
+  notify(bus, 'tool-input', {arguments: {selection_id: 'b'}});
+  result(bus, {success: false, detail: 'No stops found.'});
+  send(bus, {id: calls[1].id, result: {structuredContent: stops}});
+  await check('Failure clears prior data', () => find(bus, '#summary').textContent === 'No stops found.');
+  notify(trace, 'tool-input', {arguments: {}});
+  result(trace, comparison);
+  await check('Missing and long filenames fit', () =>
+    find(trace, '#controls').textContent.includes('Unknown source') && fits(trace));
+  await check('Late reply leaves the failed review empty', () =>
+    find(bus, '#layout').hidden && !find(bus, 'svg circle') && !find(bus, '#choices button') &&
+    find(bus, '#diff').textContent === '' && find(bus, '#restore').onclick === null);
+  find(trace, 'input').click();
+  await check('Trace toggles work', () => find(trace, 'polyline').style.display === 'none');
+  notify(trace, 'tool-cancelled', {});
+  await check('Cancellation clears traces', () => find(trace, '#review').hidden && !find(trace, 'polyline'));
+  result(bus, stops);
+  await check('New review has no prior decisions', () => find(bus, '#choices button') && find(bus, '#details').hidden);
+  find(bus, '#choices button').click();
+  await check('No previous arguments are reused', () => find(bus, '#restore').disabled);
+  notify(bus, 'tool-cancelled', {reason: 'Survey cancelled.'});
+  await check('Cancellation clears stops', () => find(bus, '#layout').hidden && !find(bus, '#choices button'));
+  result(trace, comparison);
+  result(bus, stops);
+  statusLine.textContent = 'Passed ' + document.querySelectorAll('li').length + ' checks';
+}
+run().catch(error => { statusLine.textContent = 'Failed — ' + error.message; });
+</script>
+</html>

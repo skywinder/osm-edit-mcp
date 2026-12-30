@@ -1,15 +1,15 @@
 """Bounded, cached Nominatim search. No editing API or OAuth is used."""
 
 import asyncio
+import math
 import time
 from collections import OrderedDict
 from copy import deepcopy
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlparse
 
 import httpx
 
-from .config import config
+from .config import config, provider_host
 from .discovery_errors import DiscoveryError, retry_after
 from .discovery_models import LocationCandidate
 from .http_client import get_public_client
@@ -32,18 +32,8 @@ class NominatimExecutor:
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
         self.endpoint = (endpoint or config.osm_nominatim_url).rstrip("/")
-        parsed = urlparse(self.endpoint)
-        if (
-            parsed.scheme not in ("https", "http")
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError(
-                "Nominatim endpoint must be an HTTP(S) base URL without credentials"
-            )
+        if endpoint is not None or config.osm_tool_profile != "road-inspection":
+            provider_host(self.endpoint, base=True)
         self.client_factory, self.clock, self.wall_clock = (
             client_factory,
             clock,
@@ -54,19 +44,38 @@ class NominatimExecutor:
         self.next_request = 0.0
         self.blocked_until = 0.0
         self.cache: OrderedDict[
-            tuple[tuple[str, str], ...], tuple[float, list[dict[str, Any]]]
+            tuple[str, tuple[tuple[str, str], ...]], tuple[float, list[dict[str, Any]]]
         ] = OrderedDict()
 
     async def search(self, params: dict[str, str]) -> list[dict[str, Any]]:
+        return await self._request("search", params)
+
+    async def reverse(self, lat: float, lon: float) -> dict[str, Any] | None:
+        validate_point(lat, lon)
+        params = {
+            "format": "jsonv2",
+            "lat": str(lat),
+            "lon": str(lon),
+            "zoom": "18",
+            "addressdetails": "1",
+        }
+        matches = await self._request("reverse", params)
+        return matches[0] if matches else None
+
+    async def _request(
+        self, operation: str, params: dict[str, str]
+    ) -> list[dict[str, Any]]:
         try:
-            return await asyncio.wait_for(self._search(params), timeout=15)
+            return await asyncio.wait_for(self._execute(operation, params), timeout=15)
         except asyncio.TimeoutError as exc:
             raise DiscoveryError(
                 "Geocoding timed out; retry later", "upstream_timeout", retryable=True
             ) from exc
 
-    async def _search(self, params: dict[str, str]) -> list[dict[str, Any]]:
-        key = tuple(sorted(params.items()))
+    async def _execute(
+        self, operation: str, params: dict[str, str]
+    ) -> list[dict[str, Any]]:
+        key = (operation, tuple(sorted(params.items())))
         async with self.gate:
             cached = self.cache.get(key)
             if cached and cached[0] > self.clock():
@@ -84,7 +93,7 @@ class NominatimExecutor:
             self.next_request = self.clock() + 1
             async with self.client_factory() as client:
                 response = await client.get(
-                    f"{self.endpoint}/search", params=params, timeout=10
+                    f"{self.endpoint}/{operation}", params=params, timeout=10
                 )
             delay = retry_after(response.headers.get("Retry-After"), self.wall_clock())
             if response.status_code in (429, 503):
@@ -97,11 +106,30 @@ class NominatimExecutor:
                     retry_after_seconds=delay,
                 )
             response.raise_for_status()
-            data = response.json()
-            if not isinstance(data, list) or any(not isinstance(p, dict) for p in data):
+            try:
+                data = response.json()
+                if operation == "reverse":
+                    if not isinstance(data, dict) or data.get("error"):
+                        raise ValueError
+                    if not isinstance(data.get("display_name"), str) or not isinstance(
+                        data.get("address", {}), dict
+                    ):
+                        raise ValueError
+                    data = [data]
+                elif not isinstance(data, list) or any(
+                    not isinstance(p, dict) for p in data
+                ):
+                    raise ValueError
+                else:
+                    # Ensure a malformed candidate cannot poison the successful-result cache.
+                    for candidate in data:
+                        location_candidate(candidate)
+            except (ValueError, TypeError, OverflowError) as exc:
                 raise DiscoveryError(
-                    "Invalid geocoding response", "invalid_upstream_response"
-                )
+                    "Invalid geocoding response",
+                    "invalid_upstream_response",
+                    retryable=True,
+                ) from exc
             self.cache[key] = (self.clock() + 300, deepcopy(data))
             self.cache.move_to_end(key)
             while len(self.cache) > 64:
@@ -115,9 +143,16 @@ def location_candidate(place: dict[str, Any]) -> LocationCandidate:
         lat, lon = float(place["lat"]), float(place["lon"])
         validate_point(lat, lon)
         bbox = [float(n) for n in place.get("boundingbox", [])]
-        if len(bbox) == 4:
+        if bbox:
             south, north, west, east = bbox
+            validate_point(south, west)
+            validate_point(north, east)
             bbox = [west, south, east, north]
+        importance = float(place.get("importance", 0))
+        if not math.isfinite(importance) or not isinstance(
+            place.get("address", {}), dict
+        ):
+            raise ValueError
         kind, identity = place.get("osm_type"), place.get("osm_id")
         valid_ref = (
             kind in ("node", "way", "relation")
@@ -132,14 +167,14 @@ def location_candidate(place: dict[str, Any]) -> LocationCandidate:
             "category": place.get("category", place.get("class")),
             "place_type": place.get("type"),
             "address": place.get("address", {}),
-            "importance": float(place.get("importance", 0)),
+            "importance": importance,
             "osm_url": (
                 f"https://www.openstreetmap.org/{kind}/{identity}"
                 if valid_ref
                 else None
             ),
         }
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise DiscoveryError(
-            "Invalid geocoding candidate", "invalid_upstream_response"
+            "Invalid geocoding candidate", "invalid_upstream_response", retryable=True
         ) from exc

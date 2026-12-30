@@ -20,6 +20,44 @@
           "required": true
         }
       ]
+    },
+    {
+      "name": "review_poi_edit",
+      "title": "Review a point of interest",
+      "description": "Inspect nearby objects and preview a POI or node tag change without uploading.",
+      "arguments": [
+        {
+          "name": "location",
+          "required": true
+        },
+        {
+          "name": "edit_goal",
+          "required": true
+        },
+        {
+          "name": "evidence",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "review_bus_route",
+      "title": "Review a directional bus route",
+      "description": "Check ordered roads, stops and source for one bus direction without preparing an upload.",
+      "arguments": [
+        {
+          "name": "route",
+          "required": true
+        },
+        {
+          "name": "direction",
+          "required": true
+        },
+        {
+          "name": "evidence",
+          "required": true
+        }
+      ]
     }
   ],
   "resources": [
@@ -782,6 +820,14 @@
           "error_details": {
             "$ref": "#/$defs/ErrorDetails",
             "default": null
+          },
+          "next_steps": {
+            "default": null,
+            "items": {
+              "type": "string"
+            },
+            "title": "Next Steps",
+            "type": "array"
           }
         },
         "required": [
@@ -876,7 +922,7 @@
     },
     {
       "name": "validate_coordinates",
-      "description": "Validate coordinates and provide information about the location.\n\n    Args:\n        lat: Latitude coordinate\n        lon: Longitude coordinate\n\n    Returns:\n        Dictionary containing validation results and location information\n    ",
+      "description": "Validate coordinates and provide information about the location.\n\n    Args:\n        lat: Latitude coordinate\n        lon: Longitude coordinate\n        reverse_geocode: Send valid coordinates to the configured Nominatim\n            provider for a location label. Set false for local validation only.\n\n    Returns:\n        Dictionary containing validation results and optional location information\n    ",
       "inputSchema": {
         "properties": {
           "lat": {
@@ -886,6 +932,11 @@
           "lon": {
             "title": "Lon",
             "type": "number"
+          },
+          "reverse_geocode": {
+            "default": true,
+            "title": "Reverse Geocode",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1182,6 +1233,14 @@
           "error_details": {
             "$ref": "#/$defs/ErrorDetails",
             "default": null
+          },
+          "next_steps": {
+            "default": null,
+            "items": {
+              "type": "string"
+            },
+            "title": "Next Steps",
+            "type": "array"
           }
         },
         "required": [
@@ -1478,6 +1537,14 @@
           "error_details": {
             "$ref": "#/$defs/ErrorDetails",
             "default": null
+          },
+          "next_steps": {
+            "default": null,
+            "items": {
+              "type": "string"
+            },
+            "title": "Next Steps",
+            "type": "array"
           }
         },
         "required": [
@@ -2430,7 +2497,7 @@
     },
     {
       "name": "apply_osm_edit",
-      "description": "Apply a reviewed proposal with one final digest-bound confirmation.\n\n    When the user explicitly asks to publish or apply the exact reviewed\n    proposal, call this tool immediately instead of asking another conversational\n    confirmation. The tool itself asks the MCP host for the single final approval\n    before any OSM upload.\n    ",
+      "description": "Apply a reviewed proposal with one final digest-bound confirmation.\n\n    When the user explicitly asks to publish or apply the exact reviewed\n    proposal, call this tool immediately instead of asking another conversational\n    confirmation. The tool itself asks the MCP host for the single final approval\n    before upload unless the development server explicitly disables the form\n    for road or node tag changes. POI, transit and production require it.\n    ",
       "inputSchema": {
         "properties": {
           "proposal_id": {
@@ -2543,7 +2610,7 @@
     },
     {
       "name": "get_edit_capabilities",
-      "description": "Describe the active safety profile and optional local services.",
+      "description": "Report the active profile, authentication, confirmation policy and next steps.\n\n    Public search providers are checked for configuration only. Valhalla is\n    optional. A verified write identity alone does not authorize publication.\n    ",
       "inputSchema": {
         "properties": {},
         "title": "get_edit_capabilitiesArguments",
@@ -2619,7 +2686,7 @@
     },
     {
       "name": "list_edit_proposals",
-      "description": "List local proposal metadata without exposing raw GPX coordinates.",
+      "description": "List local proposal status and next steps without raw GPX tracks.\n\n    Filter by PREVIEWED, AWAITING_APPROVAL, EXPIRED, SUPERSEDED, APPLYING,\n    RECONCILE_REQUIRED, APPLIED, FAILED or STALE. Open a saved edit with\n    get_edit_proposal before acting on it.\n    ",
       "inputSchema": {
         "properties": {
           "status": {
@@ -2665,8 +2732,45 @@
       }
     },
     {
+      "name": "get_edit_proposal",
+      "description": "Reopen a saved proposal for the current API without uploading or approving it.\n\n    Read its status, source, warnings, exact proposed operations, before/after\n    node tag changes, digest and next steps. Includes proposed map coordinates\n    where relevant. This local snapshot does not recheck live OSM data.\n    ",
+      "inputSchema": {
+        "properties": {
+          "proposal_id": {
+            "title": "Proposal Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id"
+        ],
+        "title": "get_edit_proposalArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "additionalProperties": true,
+            "title": "Result",
+            "type": "object"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "get_edit_proposalOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "verify_osm_edit",
-      "description": "Re-fetch every element recorded in an applied proposal receipt.",
+      "description": "Verify an upload or reconcile saved evidence without repeating the write.\n\n    For an uncertain outcome, use the original API and account. A missing or\n    ambiguous mapping requires manual review. Never repeat the upload.\n    ",
       "inputSchema": {
         "properties": {
           "proposal_id": {
@@ -4850,7 +4954,7 @@
       }
     }
   ],
-  "version": "0.8.1",
+  "version": "0.9.0",
   "category": "tools",
   "tags": [
     "mcp",

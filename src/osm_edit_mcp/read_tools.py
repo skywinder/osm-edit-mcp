@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-import urllib.parse
+from collections import Counter
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .app import mcp, profile_tool
 from .area_export import METADATA, export_geojson, export_xml
-from .auth import _parse_identity, _parse_permissions
+from .auth import _parse_identity, _parse_permissions, authentication_hint
 from .config import config, logger
 from .discovery_errors import DiscoveryError, failure
 from .discovery_models import (
@@ -91,6 +91,33 @@ def _read_tool(function: ReadFunction) -> ReadFunction:
     )
 
 
+async def _get_osm_xml(
+    path: str, description: str, expected: tuple[str, int] | None = None
+) -> Dict[str, Any]:
+    """Keep XML and transport failures out of successful read and export results."""
+    try:
+        async with get_public_client() as client:
+            response = await client.get(f"{config.current_api_base_url}/{path}")
+            response.raise_for_status()
+        parsed = parse_osm_xml(response.text)
+        elements = parsed.get("elements")
+        if not isinstance(elements, list) or (
+            expected is not None
+            and (
+                len(elements) != 1
+                or (elements[0]["type"], elements[0]["id"]) != expected
+            )
+        ):
+            raise DiscoveryError(
+                "Invalid or unexpected OSM XML response",
+                "invalid_upstream_response",
+                retryable=True,
+            )
+        return {"success": True, "data": parsed, "message": f"Retrieved {description}"}
+    except Exception as exc:
+        return failure(exc, f"Failed to retrieve {description}")
+
+
 @_read_tool
 async def get_osm_node(node_id: int) -> Dict[str, Any]:
     """Get an OSM node by ID.
@@ -101,24 +128,7 @@ async def get_osm_node(node_id: int) -> Dict[str, Any]:
     Returns:
         Dictionary containing node data including coordinates and tags
     """
-    try:
-        url = f"{config.current_api_base_url}/node/{node_id}"
-        logger.debug(f"Fetching node {node_id} from {url}")
-        async with get_public_client() as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            parsed_data = parse_osm_xml(response.text)
-            return {
-                "success": True,
-                "data": parsed_data,
-                "message": f"Retrieved node {node_id}",
-            }
-    except Exception as e:
-        return {
-            "success": False,
-            "error": describe_exception(e),
-            "message": f"Failed to retrieve node {node_id}",
-        }
+    return await _get_osm_xml(f"node/{node_id}", f"node {node_id}", ("node", node_id))
 
 
 @_read_tool
@@ -131,24 +141,7 @@ async def get_osm_way(way_id: int) -> Dict[str, Any]:
     Returns:
         Dictionary containing way data including nodes and tags
     """
-    try:
-        url = f"{config.current_api_base_url}/way/{way_id}"
-        logger.debug(f"Fetching way {way_id} from {url}")
-        async with get_public_client() as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            parsed_data = parse_osm_xml(response.text)
-            return {
-                "success": True,
-                "data": parsed_data,
-                "message": f"Retrieved way {way_id}",
-            }
-    except Exception as e:
-        return {
-            "success": False,
-            "error": describe_exception(e),
-            "message": f"Failed to retrieve way {way_id}",
-        }
+    return await _get_osm_xml(f"way/{way_id}", f"way {way_id}", ("way", way_id))
 
 
 @_read_tool
@@ -161,24 +154,9 @@ async def get_osm_relation(relation_id: int) -> Dict[str, Any]:
     Returns:
         Dictionary containing relation data including members and tags
     """
-    try:
-        url = f"{config.current_api_base_url}/relation/{relation_id}"
-        logger.debug(f"Fetching relation {relation_id} from {url}")
-        async with get_public_client() as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            parsed_data = parse_osm_xml(response.text)
-            return {
-                "success": True,
-                "data": parsed_data,
-                "message": f"Retrieved relation {relation_id}",
-            }
-    except Exception as e:
-        return {
-            "success": False,
-            "error": describe_exception(e),
-            "message": f"Failed to retrieve relation {relation_id}",
-        }
+    return await _get_osm_xml(
+        f"relation/{relation_id}", f"relation {relation_id}", ("relation", relation_id)
+    )
 
 
 @_read_tool
@@ -192,23 +170,19 @@ async def get_osm_elements_in_area(bbox: str) -> Dict[str, Any]:
         Dictionary containing all elements in the area
     """
     try:
-        url = f"{config.current_api_base_url}/map?bbox={bbox}"
-        logger.debug(f"Fetching elements in bbox {bbox} from {url}")
-        async with get_public_client() as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            parsed_data = parse_osm_xml(response.text)
-            return {
-                "success": True,
-                "data": parsed_data,
-                "message": f"Retrieved elements in bounding box {bbox}",
-            }
-    except Exception as e:
-        return {
-            "success": False,
-            "error": describe_exception(e),
-            "message": f"Failed to retrieve elements in area {bbox}",
-        }
+        west, south, east, north = [float(item) for item in bbox.split(",")]
+        validate_point(south, west)
+        validate_point(north, east)
+        if west >= east or south >= north:
+            raise ValueError
+    except (TypeError, ValueError):
+        return failure(
+            ValueError("Use a bounding box ordered west,south,east,north"),
+            "Invalid bounding box",
+        )
+    return await _get_osm_xml(
+        f"map?bbox={west},{south},{east},{north}", f"elements in bounding box {bbox}"
+    )
 
 
 @_read_tool
@@ -221,24 +195,11 @@ async def get_changeset(changeset_id: int) -> Dict[str, Any]:
     Returns:
         Dictionary containing changeset information
     """
-    try:
-        url = f"{config.current_api_base_url}/changeset/{changeset_id}"
-        logger.debug(f"Fetching changeset {changeset_id} from {url}")
-        async with get_public_client() as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            parsed_data = parse_osm_xml(response.text)
-            return {
-                "success": True,
-                "data": parsed_data,
-                "message": f"Retrieved changeset {changeset_id}",
-            }
-    except Exception as e:
-        return {
-            "success": False,
-            "error": describe_exception(e),
-            "message": f"Failed to retrieve changeset {changeset_id}",
-        }
+    return await _get_osm_xml(
+        f"changeset/{changeset_id}",
+        f"changeset {changeset_id}",
+        ("changeset", changeset_id),
+    )
 
 
 @_read_tool
@@ -260,6 +221,7 @@ async def get_server_info() -> Dict[str, Any]:
                 "api_base_url": config.current_api_base_url,
                 "api_mode": config.api_environment.title(),
                 "authentication_status": auth_status,
+                "prompts": [prompt.name for prompt in await mcp.list_prompts()],
                 "available_safe_edit_operations": [
                     "get_edit_capabilities",
                     "inspect_map_context",
@@ -286,12 +248,13 @@ async def get_server_info() -> Dict[str, Any]:
                     "preview_track_road_edit",
                     "apply_osm_edit",
                     "list_edit_proposals",
+                    "get_edit_proposal",
                     "verify_osm_edit",
                 ],
                 "raw_write_tools_registered": config.direct_write_tools_enabled,
                 "production_confirmation": ("MCP elicitation bound to proposal digest"),
                 "description": (
-                    "OSM read operations and proposal-based GPX road editing via MCP"
+                    "OSM discovery and reviewed POI, road and bus route edits via MCP"
                 ),
             },
             "message": "Server information retrieved successfully",
@@ -321,13 +284,20 @@ async def check_authentication() -> Dict[str, Any]:
     Returns:
         Dictionary containing authentication status and user info
     """
+    if config.api_environment == "custom":
+        return {
+            "success": False,
+            "authenticated": False,
+            "error": "OAuth disabled",
+            "message": authentication_hint(),
+        }
     token_data = load_oauth_token()
     if not token_data or not token_data.get("access_token"):
         return {
             "success": False,
             "authenticated": False,
             "error": "No authentication token",
-            "message": "No OAuth token found. Run 'python oauth_auth.py' to authenticate.",
+            "message": "No OAuth token found. " + authentication_hint(),
         }
     try:
         async with get_authenticated_client() as client:
@@ -337,7 +307,7 @@ async def check_authentication() -> Dict[str, Any]:
                     "success": False,
                     "authenticated": False,
                     "error": f"API error: {details.status_code}",
-                    "message": "OSM rejected the OAuth token",
+                    "message": "OSM rejected the OAuth token. " + authentication_hint(),
                 }
             identity = _parse_identity(details.text)
             permissions_response = await client.get(
@@ -467,15 +437,19 @@ async def find_nearby_amenities(
 
 
 @_read_tool
-async def validate_coordinates(lat: float, lon: float) -> Dict[str, Any]:
+async def validate_coordinates(
+    lat: float, lon: float, reverse_geocode: bool = True
+) -> Dict[str, Any]:
     """Validate coordinates and provide information about the location.
 
     Args:
         lat: Latitude coordinate
         lon: Longitude coordinate
+        reverse_geocode: Send valid coordinates to the configured Nominatim
+            provider for a location label. Set false for local validation only.
 
     Returns:
-        Dictionary containing validation results and location information
+        Dictionary containing validation results and optional location information
     """
     try:
         # Basic validation
@@ -504,34 +478,21 @@ async def validate_coordinates(lat: float, lon: float) -> Dict[str, Any]:
                 "quadrant": f"{'North' if lat >= 0 else 'South'}{'east' if lon >= 0 else 'west'}",
             }
 
-            # Try to get reverse geocoding from OSM Nominatim
-            try:
-                reverse_params = urllib.parse.urlencode(
-                    {
-                        "format": "json",
-                        "lat": lat,
-                        "lon": lon,
-                        "zoom": 18,
-                        "addressdetails": 1,
-                    }
-                )
-                nominatim_url = (
-                    f"https://nominatim.openstreetmap.org/reverse?{reverse_params}"
-                )
-                async with get_public_client() as client:
-                    response = await client.get(nominatim_url)
-                    if response.status_code == 200:
-                        location_data = response.json()
+            if reverse_geocode:
+                try:
+                    location = await _nominatim.reverse(lat, lon)
+                    if location:
                         result["data"]["location_info"] = {
-                            "display_name": location_data.get(
-                                "display_name", "Unknown location"
-                            ),
-                            "address": location_data.get("address", {}),
-                            "osm_type": location_data.get("osm_type"),
-                            "osm_id": location_data.get("osm_id"),
+                            "display_name": location.get("display_name"),
+                            "address": location.get("address", {}),
+                            "osm_type": location.get("osm_type"),
+                            "osm_id": location.get("osm_id"),
+                            "attribution": ATTRIBUTION,
                         }
-            except:
-                pass  # Reverse geocoding is optional
+                except Exception as exc:
+                    result["data"]["location_error"] = failure(
+                        exc, "Coordinates are valid but the location lookup failed"
+                    )
 
             result["message"] = f"Coordinates are valid: {lat}, {lon}"
         else:
@@ -971,13 +932,13 @@ async def get_changeset_history(
             # Parse XML response
             changesets = []
             try:
-                import xml.etree.ElementTree as ET
-
                 root = parse_xml(response.text)
+                if root.tag != "osm" or root.find("error") is not None:
+                    raise ValueError
 
                 for changeset in root.findall(".//changeset"):
                     changeset_data: Dict[str, Any] = {
-                        "id": int(changeset.get("id", 0)),
+                        "id": int(changeset.attrib["id"]),
                         "created_at": changeset.get("created_at"),
                         "closed_at": changeset.get("closed_at"),
                         "open": changeset.get("open") == "true",
@@ -997,11 +958,11 @@ async def get_changeset_history(
                     changesets.append(changeset_data)
 
             except Exception as parse_error:
-                return {
-                    "success": False,
-                    "error": f"Failed to parse changeset data: {str(parse_error)}",
-                    "raw_response": response.text[:500],
-                }
+                raise DiscoveryError(
+                    "Invalid changeset history XML",
+                    "invalid_upstream_response",
+                    retryable=True,
+                ) from parse_error
 
         return {
             "success": True,
@@ -1014,11 +975,7 @@ async def get_changeset_history(
         }
 
     except Exception as e:
-        return {
-            "success": False,
-            "error": describe_exception(e),
-            "message": "Failed to get changeset history",
-        }
+        return failure(e, "Failed to get changeset history")
 
 
 @_read_tool
@@ -1132,15 +1089,11 @@ async def get_osm_statistics(bbox: str) -> Dict[str, Any]:
             )
 
         # Analyze tags
-        all_tags: Dict[str, Dict[str, int]] = {}
+        tag_counts: Counter[str] = Counter()
         for element in elements:
             tags = element.get("tags", {})
 
-            # Count tag frequency
-            for key, value in tags.items():
-                if key not in all_tags:
-                    all_tags[key] = {}
-                all_tags[key][value] = all_tags[key].get(value, 0) + 1
+            tag_counts.update(tags.keys())
 
             # Categorize by major tags
             if "amenity" in tags:
@@ -1159,15 +1112,7 @@ async def get_osm_statistics(bbox: str) -> Dict[str, Any]:
                     stats["tourism_breakdown"].get(tourism, 0) + 1
                 )
 
-        # Calculate top tags
-        stats["tag_frequency"] = {key: len(values) for key, values in all_tags.items()}
-
-        # Sort by frequency (top 10)
-        stats["tag_frequency"] = dict(
-            sorted(stats["tag_frequency"].items(), key=lambda x: x[1], reverse=True)[
-                :10
-            ]
-        )
+        stats["tag_frequency"] = dict(tag_counts.most_common(10))
 
         # Calculate completeness score
         elements_with_names = sum(
@@ -1199,7 +1144,8 @@ async def get_osm_statistics(bbox: str) -> Dict[str, Any]:
                 1 for el in elements if "lat" in el and "lon" in el
             ),
             "elements_with_tags": sum(1 for el in elements if el.get("tags")),
-            "potential_duplicates": 0,  # Would need more complex logic
+            "potential_duplicates": 0,  # Legacy placeholder. See duplicate_check_performed.
+            "duplicate_check_performed": False,
             "missing_names": len(elements) - elements_with_names,
             "missing_types": len(elements) - elements_with_types,
         }

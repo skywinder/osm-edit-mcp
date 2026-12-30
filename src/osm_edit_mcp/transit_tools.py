@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import track_tools
 from .app import profile_tool
+from .proposal_store import StoredProposal
 from .auth import verify_write_identity
 from .config import config
 from .discovery_models import Latitude, Longitude
@@ -525,7 +526,7 @@ async def _review_direction(
     return {"success": not issues, "data": data}
 
 
-def route_review_html(proposal: track_tools.Proposal) -> str:
+def route_review_html(proposal: StoredProposal, intro: str) -> str:
     payload = proposal.payload
     reviewed = {
         k: payload[k]
@@ -569,5 +570,6 @@ def route_review_html(proposal: track_tools.Proposal) -> str:
         title,
         layers,
         "<section><p>Review the stops in travel order, the roads and the stated survey source.</p>"
-        f"<p>SHA-256 {html.escape(proposal.digest)}</p><pre>{details}</pre></section>",
+        f"<pre>{details}</pre></section>",
+        intro,
     )

@@ -1,5 +1,6 @@
 """Strict four-sided POI creation, conversion, duplicate review and recovery."""
 
+import asyncio
 import json
 import xml.etree.ElementTree as ET
 from copy import deepcopy
@@ -313,7 +314,12 @@ async def test_isolated_point_converts_atomically_to_polygon_without_duplicate(
     context = ConfirmationContext(data["proposal_digest"])
     result = await apply(data, context)
     assert result["success"], result
-    assert "'deleted_nodes': [900]" in context.messages[0]
+    assert "Deleted nodes: [900]" in context.messages[0]
+    assert data["proposal_digest"] in context.messages[0]
+    assert (
+        store.get(data["proposal_id"]).payload["changeset_source"]
+        in context.messages[0]
+    )
     assert api.deleted
     assert result["data"]["replaced_node_id"] == 900
     assert store.get(data["proposal_id"]).status == "APPLIED"
@@ -636,3 +642,19 @@ async def test_server_limits_checked_before_polygon_search(polygon_workflow, lim
     setattr(api, limit, 4)
     assert not (await preview())["success"]
     assert api.requests == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_polygon_upload_can_be_verified_without_repeating_it(
+    polygon_workflow,
+):
+    api, store = polygon_workflow
+    data = (await preview())["data"]
+    api.upload_error = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await apply(data)
+    assert store.get(data["proposal_id"]).status == "RECONCILE_REQUIRED"
+    assert not (await apply(data))["success"]
+    assert (await edit_tools.verify_osm_edit(data["proposal_id"]))["success"]
+    assert store.get(data["proposal_id"]).status == "APPLIED"
+    assert len(api.uploads) == 1

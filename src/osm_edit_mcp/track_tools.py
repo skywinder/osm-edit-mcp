@@ -38,6 +38,7 @@ from .http_client import (
 )
 from .overpass import overpass
 from .place_features import ATTRIBUTION
+from .proposal_review import POI_CREATE_ACTIONS, requires_host_confirmation, review_intro, review_page, node_tag_diff
 from .proposal_store import (
     TRANSIT_ACTIONS,
     ProposalStore,
@@ -45,14 +46,13 @@ from .proposal_store import (
     StoredProposal,
     canonical_digest,
 )
-from .road_verification import verify_road_upload, verify_stored_road_upload
+from .road_verification import verify_stored_upload, verify_versioned_upload
 from .token_store import get_current_user_info, load_oauth_token
 from .track_comparison import SAMPLE_SPACING_M, pairwise_distances
 from .valhalla import match_track as valhalla_match_track
 from .write_tools import close_changeset
 
 Point = Tuple[float, float]  # (lat, lon)
-POI_CREATE_ACTIONS = frozenset({"node_create", "polygon_create"})
 MAX_WAY_NODES_FALLBACK = 2_000
 MAX_CHANGESET_ELEMENTS_FALLBACK = 10_000
 DEFAULT_SIMPLIFY_TOLERANCE_M = 3.0
@@ -898,16 +898,8 @@ def _refresh_proposal_digest(proposal: Proposal) -> None:
 
 
 def _get_proposal(proposal_id: str) -> Optional[Proposal]:
-    cached = _PROPOSALS.get(proposal_id)
-    if cached is not None:
-        if cached.expires_at <= time.time() and cached.status in {
-            "PREVIEWED",
-            "AWAITING_APPROVAL",
-        }:
-            _PROPOSAL_STORE.expire(proposal_id)
-            del _PROPOSALS[proposal_id]
-            return None
-        return cached
+    # Other MCP sessions may have superseded, claimed or reconciled the row.
+    # Only the SQLite snapshot is authoritative when reopening a proposal.
     stored = _PROPOSAL_STORE.get(proposal_id)
     if stored is None:
         return None
@@ -936,6 +928,7 @@ def _proposal_result(
         "proposed_geojson": proposed_geojson,
     }
     _PROPOSAL_STORE.update_payload(proposal.proposal_id, payload)
+    confirmation = requires_host_confirmation(payload["action"])
     return {
         "success": not payload["blocking_issues"],
         "data": {
@@ -967,13 +960,16 @@ def _proposal_result(
             "api_target": proposal.api_target,
             "osm_uid": proposal.osm_uid,
             "preview_uri": f"ui://osm-edit/proposal/{proposal.proposal_id}",
-            "confirmation_required": True,
+            "confirmation_required": confirmation,
         },
         "message": (
             (
                 "Track edit preview is ready. After an explicit user request to "
                 "publish it, call apply_osm_edit immediately; that tool opens the "
                 "single required digest-bound confirmation."
+                if confirmation
+                else "Development preview ready. Host confirmation is disabled for this sandbox. "
+                "Apply only after an explicit request for this exact proposal."
             )
             if not payload["blocking_issues"]
             else "Track edit preview contains blocking issues and cannot be applied"
@@ -1245,10 +1241,12 @@ def _map_preview_html(
     title: str,
     layers: Dict[str, Dict[str, Any]],
     details: str = "",
-    guidance: str = "Review the exact geometry and warnings in the tool result before approval.",
+    intro: str = "",
+    *,
+    collapse_map: bool = False,
 ) -> str:
     """Render a dependency-free review map for MCP resource-capable hosts."""
-    serialized = json.dumps(layers, ensure_ascii=False).replace("</", "<\\/")
+    serialized = json.dumps(layers, ensure_ascii=False).replace("<", "\\u003c")
     colors = {
         "current": "#637381",
         "proposed": "#e53935",
@@ -1286,22 +1284,13 @@ def _map_preview_html(
         f'<span><i class="swatch" style="background:{colors[name]}"></i>{html.escape(labels[name])}</span>'
         for name in layers
     )
-    return f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>{html.escape(title)}</title>
-<style>
-body {{ margin:0; font:14px system-ui; background:#101418; color:#eef2f5; }}
-header {{ padding:12px 16px; background:#182028; }}
-canvas {{ width:100%; height:70vh; display:block; background:#e8eee4; }}
-a {{ color:#80c7ff; }}
-.legend {{ padding:10px 16px; display:flex; gap:18px; }}
-.swatch {{ display:inline-block; width:18px; height:4px; margin-right:6px; }}
-section {{ padding:12px 16px; overflow-wrap:anywhere; }}
-pre {{ white-space:pre-wrap; }}
-</style></head><body><header><strong>{html.escape(title)}</strong><br>
-{html.escape(guidance)}</header>
-<canvas id="map" width="1200" height="760"></canvas>
-<div class="legend">{legend}</div>{details}
-<script>
+    canvas = (
+        f'<canvas id="map" width="1200" height="760" role="img" aria-label="{html.escape(title)} geometry"></canvas>'
+        f'<div class="legend">{legend}</div>'
+    )
+    if collapse_map:
+        canvas = f"<details><summary>Location on the map</summary>{canvas}</details>"
+    script = f"""<script>
 const layers={serialized}; const canvas=document.getElementById('map');
 const colors={json.dumps(colors)};
 const ctx=canvas.getContext('2d'); const lines=[], dots=[];
@@ -1327,7 +1316,8 @@ if(pts.length) {{
  if(maxX===minX) {{ minX-=0.0005; maxX+=0.0005; }}
  if(maxY===minY) {{ minY-=0.0005; maxY+=0.0005; }}
  const sx=(canvas.width-80)/Math.max(maxX-minX,1e-9), sy=(canvas.height-80)/Math.max(maxY-minY,1e-9);
- const scale=Math.min(sx,sy); const project=p=>[40+(xOf(p)-minX)*scale,canvas.height-40-(p[1]-minY)*scale];
+ const scale=Math.min(sx,sy);
+ const project=p=>[canvas.width/2+(xOf(p)-(minX+maxX)/2)*scale,canvas.height/2-(p[1]-(minY+maxY)/2)*scale];
  function labelAt(label,p) {{ if(!label) return; const q=project(p); ctx.font='16px system-ui';
  ctx.lineWidth=3; ctx.strokeStyle='#fff'; ctx.strokeText(label,q[0]+10,q[1]-10);
  ctx.fillStyle='#182028'; ctx.fillText(label,q[0]+10,q[1]-10); }}
@@ -1340,7 +1330,8 @@ if(pts.length) {{
  ctx.fillStyle=colors[name]; ctx.arc(...q,8,0,2*Math.PI); ctx.fill(); }}
  for(const [name,point,label] of dots) labelAt(label,point);
 }}
-</script></body></html>"""
+</script>"""
+    return review_page(title, intro + canvas + details + script)
 
 
 @profile_resource(
@@ -1358,6 +1349,11 @@ def track_selection_preview_resource(selection_id: str) -> str:
                 [_line_feature(selection.points, {"state": "selected_gpx"})]
             )
         },
+        intro=(
+            f'<p>{len(selection.points)} survey points · Indices {selection.start_point_index}'
+            f'–{selection.end_point_index} · Segment {html.escape(selection.segment_id)}</p>'
+            '<p class="next">This selection is for inspection only. No edit has been proposed or uploaded.</p>'
+        ),
     )
 
 
@@ -1381,7 +1377,7 @@ def trace_view_resource() -> str:
         destructiveHint=False,
         idempotentHint=True,
         openWorldHint=False,
-    )
+    ),
 )
 async def compare_track_selections(
     selection_ids: Annotated[List[str], Field(min_length=2, max_length=10)],
@@ -1484,9 +1480,10 @@ def track_comparison_preview_resource(comparison_id: str) -> str:
     mime_type="text/html",
 )
 def proposal_preview_resource(proposal_id: str) -> str:
-    proposal = _get_proposal(proposal_id)
+    proposal = _PROPOSAL_STORE.get(proposal_id)
     if proposal is None:
         raise ValueError("Unknown or expired proposal")
+    intro = review_intro(proposal)
     review = proposal.payload.get("_review", {})
     if proposal.payload.get("action") in {
         "bus_route_master_create",
@@ -1494,22 +1491,19 @@ def proposal_preview_resource(proposal_id: str) -> str:
     }:
         from .transit_master import master_review_html
 
-        return master_review_html(proposal)
+        return master_review_html(proposal, intro)
     if proposal.payload.get("action") in {
         "bus_stop_area_create",
         "bus_stop_area_update",
     }:
         from .transit_stop_area import stop_area_review_html
 
-        return stop_area_review_html(proposal)
+        return stop_area_review_html(proposal, intro)
     if proposal.payload.get("action") in {"bus_route_create", "bus_route_update"}:
         from .transit_tools import route_review_html
 
-        return route_review_html(proposal)
+        return route_review_html(proposal, intro)
     if proposal.payload.get("action") in POI_CREATE_ACTIONS:
-        stored = _PROPOSAL_STORE.get(proposal_id)
-        if stored is None:
-            raise ValueError("Unknown or expired proposal")
         layers = {
             "current": _feature_collection([]),
             "suspected": _feature_collection([]),
@@ -1546,34 +1540,28 @@ def proposal_preview_resource(proposal_id: str) -> str:
             if proposal.payload.get("action") == "polygon_create"
             else "Proposed point"
         )
-        reviewed_operations = {
-            "create_nodes": proposal.payload["create_nodes"],
-            "create_ways": proposal.payload["create_ways"],
-            "delete_nodes": proposal.payload["delete_nodes"],
-        }
-        warning_html = "".join(
-            f"<p>{html.escape(warning)}</p>"
-            for warning in proposal.payload.get("warnings", [])
-        )
         details = (
-            f"<section><p>Status: {html.escape(stored.status)}. SHA-256: {html.escape(stored.digest)}</p>"
-            f"<h2>{proposed_label}</h2><pre>{html.escape(json.dumps(reviewed_operations, ensure_ascii=False, indent=2))}</pre>{warning_html}"
-            "<h2>Existing objects and review decisions</h2>"
-            + "<ul>"
-            + "".join(rows)
-            + "</ul>"
+            "<section><h2>Existing objects and review decisions</h2><ul>"
+            + "".join(rows) + "</ul></section>" if rows else ""
         )
-        if stored.status == "SUPERSEDED":
-            details += f"<p>Replaced by proposal {html.escape(stored.payload['_superseded_by'])}. This revision cannot be applied.</p>"
-        details += "</section>"
-        return _map_preview_html(f"OSM POI proposal {proposal_id}", layers, details)
+        return _map_preview_html(proposed_label, layers, details, intro)
+    action = proposal.payload.get("action", "")
+    title = {
+        "create": "New road",
+        "update": "Road geometry update",
+        "node_tag_update": "Review node tags",
+        "bus_way_split": "Road split for a bus route",
+    }.get(action, "OSM edit proposal")
     return _map_preview_html(
-        f"OSM proposal {proposal_id}",
+        title,
         {
             "current": review.get("current_geojson", _feature_collection([])),
             "proposed": review.get("proposed_geojson", _feature_collection([])),
         },
+        intro=intro,
+        collapse_map=action == "node_tag_update",
     )
+
 
 
 @profile_tool(
@@ -2694,10 +2682,14 @@ async def preview_node_tag_edit(
         )
         proposal = _store_proposal(payload, int(identity["user_id"]))
         result = _proposal_result(proposal, current, proposed)
+        result["data"]["tag_diff"] = node_tag_diff(payload)
         result["message"] = (
             "Node tag edit preview is ready. After an explicit user request to "
             "publish it, call apply_osm_edit immediately; that tool opens the "
             "single required digest-bound confirmation."
+            if result["data"]["confirmation_required"]
+            else "Node tag preview ready. Host confirmation is disabled for this sandbox. "
+            "Apply only after an explicit request for this exact proposal."
         )
         return result
     except Exception as exc:
@@ -2976,7 +2968,10 @@ async def _create_owned_changeset(client: Any, payload: Dict[str, Any]) -> int:
             "OSM changeset creation failed with HTTP "
             f"{response.status_code}: {response.text}"
         )
-    return int(response.text.strip())
+    changeset_id = int(response.text.strip())
+    if changeset_id <= 0:
+        raise ValueError("OSM did not return a positive changeset ID")
+    return changeset_id
 
 
 async def _close_owned_changeset(client: Any, changeset_id: int) -> bool:
@@ -2984,83 +2979,6 @@ async def _close_owned_changeset(client: Any, changeset_id: int) -> bool:
         f"{config.current_api_base_url}/changeset/{changeset_id}/close"
     )
     return int(response.status_code) == 200
-
-
-async def _verify_diff_results(
-    client: Any,
-    diff_results: Sequence[Dict[str, Any]],
-    expected_nodes: Sequence[Dict[str, Any]],
-) -> Dict[str, Any]:
-    verified: List[Dict[str, Any]] = []
-    failures: List[Dict[str, Any]] = []
-    expected_by_id = {node["id"]: node for node in expected_nodes}
-    expected_diff = [
-        {
-            "type": "node",
-            "old_id": node["id"],
-            "new_id": node["id"],
-            "new_version": node["version"] + 1,
-        }
-        for node in expected_nodes
-    ]
-    if not expected_diff or list(diff_results) != expected_diff:
-        return {
-            "status": "verification_incomplete",
-            "verified": [],
-            "failures": [
-                {
-                    "verification_error": "Upload diff does not match the approved node operation"
-                }
-            ],
-        }
-    for item in diff_results:
-        element_type = item["type"]
-        element_id = int(item["new_id"])
-        expected_version = int(item["new_version"])
-        if element_id <= 0 or element_type not in {"node", "way", "relation"}:
-            continue
-        actual_version: Optional[int] = None
-        verification_error: Optional[str] = None
-        try:
-            response = await client.get(
-                f"{config.current_api_base_url}/{element_type}/{element_id}"
-            )
-            if response.status_code == 200:
-                root = parse_xml(response.text)
-                element = root.find(f".//{element_type}")
-                if element is not None:
-                    actual_version = int(element.get("version", "0"))
-                    expected = expected_by_id.get(element_id)
-                    if expected is not None and (
-                        int(element.get("id", "0")) != element_id
-                        or element.get("visible") == "false"
-                        or element.get("lat") != expected["lat"]
-                        or element.get("lon") != expected["lon"]
-                        or {
-                            tag.get("k"): tag.get("v") for tag in element.findall("tag")
-                        }
-                        != expected["tags"]
-                    ):
-                        verification_error = "Node readback differs from the approved tags or coordinates"
-            else:
-                verification_error = f"HTTP {response.status_code}"
-        except Exception as exc:
-            verification_error = describe_exception(exc)
-        record = {
-            **item,
-            "url": f"{config.current_web_base_url}/{element_type}/{element_id}",
-            "actual_version": actual_version,
-            "verification_error": verification_error,
-        }
-        if actual_version == expected_version and verification_error is None:
-            verified.append(record)
-        else:
-            failures.append(record)
-    return {
-        "status": "verified" if not failures else "verification_incomplete",
-        "verified": verified,
-        "failures": failures,
-    }
 
 
 async def _inspect_changeset_download(changeset_id: int) -> Dict[str, Any]:
@@ -3150,30 +3068,39 @@ async def _apply_osm_edit_internal(
     owns_claim = False
     upload_started = False
     upload_confirmed = False
-    upload_server_error = False
+    upload_rejected = False
     diff_results: List[Dict[str, Any]] = []
     verification: Optional[Dict[str, Any]] = None
 
-    def record_interrupted_road_upload() -> None:
-        # Cancellation can interrupt either the upload or the subsequent
-        # diagnostic GET. Persist the evidence before propagating cancellation.
-        if (
-            owns_claim
-            and upload_started
-            and payload.get("action") in {"create", "update"}
-        ):
-            _PROPOSAL_STORE.finish(
-                proposal_id,
-                "RECONCILE_REQUIRED",
-                receipt={
-                    "changeset_id": active_changeset_id,
-                    "changeset_url": f"{config.current_web_base_url}/changeset/{active_changeset_id}",
-                    "diff_results": diff_results,
-                    "verification": verification,
-                },
-                error="Road upload confirmation interrupted",
-            )
-            proposal.status = "RECONCILE_REQUIRED"
+    def upload_evidence() -> Dict[str, Any]:
+        return {
+            "proposal_id": proposal_id,
+            "proposal_digest": proposal_digest,
+            "api_target": proposal.api_target,
+            "osm_uid": proposal.osm_uid,
+            "changeset_id": active_changeset_id,
+            "changeset_url": f"{config.current_web_base_url}/changeset/{active_changeset_id}",
+            "diff_results": diff_results,
+            "verification": verification,
+        }
+
+    def record_interrupted_upload() -> None:
+        # Cancellation can interrupt the POST, readback or error recovery.
+        # Never release another caller's claim or suggest repeating a POST.
+        if not owns_claim:
+            return
+        status = "RECONCILE_REQUIRED" if upload_started else "FAILED"
+        _PROPOSAL_STORE.finish(
+            proposal_id,
+            status,
+            receipt=upload_evidence() if upload_started else None,
+            error=(
+                "Request cancelled during upload or verification"
+                if upload_started
+                else "Request cancelled before upload"
+            ),
+        )
+        proposal.status = status
 
     try:
         async with get_authenticated_client() as client:
@@ -3191,13 +3118,17 @@ async def _apply_osm_edit_internal(
                         "Missing receipt", "Cannot verify the earlier upload"
                     )
                 receipt = claimed.receipt
-                if claimed.payload.get("action") in {"create", "update"}:
+                if claimed.payload.get("action") in {
+                    "create",
+                    "update",
+                    "node_tag_update",
+                }:
                     # Older releases could save APPLIED for partial road uploads.
-                    verification = await verify_stored_road_upload(client, claimed)
+                    verification = await verify_stored_upload(client, claimed)
                     if verification["status"] != "verified":
                         return _failure(
-                            "Unverified road receipt",
-                            "The earlier road upload requires reconciliation",
+                            "Unverified upload receipt",
+                            "The earlier upload requires reconciliation",
                             verification=verification,
                         )
                     receipt = {**receipt, "verification": verification}
@@ -3227,23 +3158,29 @@ async def _apply_osm_edit_internal(
                 headers={"Content-Type": "text/xml"},
             )
             if response.status_code != 200:
-                upload_server_error = response.status_code >= 500
+                # Only a definitive API rejection establishes no edit. A dropped
+                # connection, gateway response or unexpected exception may follow a commit.
+                upload_rejected = (
+                    response.status_code
+                    in {400, 401, 403, 404, 405, 409, 410, 412, 413, 415, 422, 429}
+                    and payload.get("action") not in POI_CREATE_ACTIONS
+                )
                 raise RuntimeError(
                     "OSM diff upload failed with HTTP "
                     f"{response.status_code}: {response.text}"
                 )
             upload_confirmed = True
             diff_results = _parse_diff_result(response.text)
+            # The host can terminate the server during any subsequent await.
+            _PROPOSAL_STORE.save_upload_evidence(
+                proposal_id, proposal_digest, upload_evidence()
+            )
             if payload.get("action") in POI_CREATE_ACTIONS:
                 verification = await _verify_created_poi(
                     client, diff_results, payload, int(active_changeset_id)
                 )
-            elif payload.get("action") == "node_tag_update":
-                verification = await _verify_diff_results(
-                    client, diff_results, expected_nodes=payload["modify_nodes"]
-                )
             else:
-                verification = await verify_road_upload(
+                verification = await verify_versioned_upload(
                     client, diff_results, payload, int(active_changeset_id)
                 )
             if verification["status"] != "verified":
@@ -3279,12 +3216,17 @@ async def _apply_osm_edit_internal(
             "message": "OSM edit uploaded successfully",
         }
     except asyncio.CancelledError:
-        record_interrupted_road_upload()
+        record_interrupted_upload()
         raise
     except ProposalStoreError as exc:
+        record_interrupted_upload()
         return _failure(
             type(exc).__name__,
-            "Proposal could not be reserved for upload",
+            (
+                "Check the stored proposal state before continuing"
+                if owns_claim
+                else "Proposal could not be reserved for upload"
+            ),
             detail=str(exc),
         )
     except Exception as exc:
@@ -3296,56 +3238,36 @@ async def _apply_osm_edit_internal(
                 "Could not access proposal for upload",
                 detail=describe_exception(exc),
             )
-        is_ambiguous_upload = upload_confirmed or (
-            upload_started
-            and (
-                isinstance(exc, httpx.RequestError)
-                or upload_server_error
-                or payload.get("action") in POI_CREATE_ACTIONS
-            )
-        )
+        is_ambiguous_upload = upload_started and not upload_rejected
         status = "RECONCILE_REQUIRED" if is_ambiguous_upload else "FAILED"
         reconciliation: Optional[Dict[str, Any]] = None
         if is_ambiguous_upload and active_changeset_id is not None:
-            if payload.get("action") in POI_CREATE_ACTIONS:
-                reconciliation = await _reconcile_created_node(
-                    proposal, int(active_changeset_id)
-                )
-                if reconciliation.get("status") == "reconciled":
-                    receipt = _node_create_receipt(
-                        proposal, int(active_changeset_id), reconciliation
+            try:
+                if payload.get("action") in POI_CREATE_ACTIONS:
+                    reconciliation = await _reconcile_created_node(
+                        proposal, int(active_changeset_id)
                     )
-                    _PROPOSAL_STORE.finish(proposal_id, "APPLIED", receipt=receipt)
-                    proposal.status = "APPLIED"
-                    return {
-                        "success": True,
-                        "data": receipt,
-                        "message": "Created node reconciled and verified; no upload was retried",
-                    }
-            else:
-                try:
+                    if reconciliation.get("status") == "reconciled":
+                        receipt = _node_create_receipt(
+                            proposal, int(active_changeset_id), reconciliation
+                        )
+                        _PROPOSAL_STORE.finish(proposal_id, "APPLIED", receipt=receipt)
+                        proposal.status = "APPLIED"
+                        return {
+                            "success": True,
+                            "data": receipt,
+                            "message": "POI creation reconciled and verified without repeating the upload",
+                        }
+                else:
                     reconciliation = await _inspect_changeset_download(
                         int(active_changeset_id)
                     )
-                except asyncio.CancelledError:
-                    record_interrupted_road_upload()
-                    raise
-        pending_receipt: Dict[str, Any] = {
-            "proposal_id": proposal_id,
-            "proposal_digest": proposal_digest,
-            "api_target": proposal.api_target,
-            "osm_uid": proposal.osm_uid,
-            "changeset_id": active_changeset_id,
-            "changeset_url": (
-                f"{config.current_web_base_url}/changeset/{active_changeset_id}"
-            ),
-            "reconciliation": reconciliation,
-        }
-        if upload_confirmed:
-            pending_receipt["diff_results"] = diff_results
-            pending_receipt["verification"] = verification
-            if payload.get("action") in POI_CREATE_ACTIONS:
-                pending_receipt.update(_poi_create_identity(payload, diff_results))
+            except asyncio.CancelledError:
+                record_interrupted_upload()
+                raise
+        pending_receipt = {**upload_evidence(), "reconciliation": reconciliation}
+        if upload_confirmed and payload.get("action") in POI_CREATE_ACTIONS:
+            pending_receipt.update(_poi_create_identity(payload, diff_results))
         try:
             _PROPOSAL_STORE.finish(
                 proposal_id,
@@ -3372,6 +3294,13 @@ async def _apply_osm_edit_internal(
             changeset_id=active_changeset_id,
             proposal_status=status,
             reconciliation=reconciliation,
+            next_steps=(
+                [
+                    "Call verify_osm_edit with this proposal_id. Do not repeat the upload."
+                ]
+                if is_ambiguous_upload
+                else ["Review the error and prepare a fresh proposal."]
+            ),
         )
 
 
@@ -3487,6 +3416,36 @@ def _node_create_receipt(
     }
 
 
+def _approval_blocker(proposal: Proposal) -> Optional[Dict[str, Any]]:
+    if proposal.api_target != config.current_api_base_url:
+        return _failure(
+            "Proposal belongs to a different API target", "Use the original server"
+        )
+    if (
+        canonical_digest(proposal.payload, proposal.api_target, proposal.osm_uid)
+        != proposal.digest
+    ):
+        return _failure("Proposal digest mismatch", "Stored proposal content changed")
+    if proposal.status not in {"PREVIEWED", "AWAITING_APPROVAL", "APPLIED"}:
+        message = (
+            "Check the original changeset with verify_osm_edit. Do not repeat the upload."
+            if proposal.status in {"RECONCILE_REQUIRED", "APPLYING"}
+            else "Review the current revision or prepare a fresh preview."
+        )
+        return _failure(
+            "Proposal is unavailable",
+            f"Proposal is {proposal.status.lower()}. {message}",
+            proposal_status=proposal.status,
+        )
+    if proposal.payload.get("blocking_issues"):
+        return _failure(
+            "Proposal is blocked",
+            "Resolve the blocking issues and review the revised proposal first",
+            blocking_issues=proposal.payload["blocking_issues"],
+        )
+    return None
+
+
 async def _request_host_confirmation(
     proposal: Proposal | StoredProposal, context: Context
 ) -> Optional[Dict[str, Any]]:
@@ -3500,19 +3459,23 @@ async def _request_host_confirmation(
             detail=str(exc),
         )
     environment = config.api_environment.upper()
+    summary = proposal.payload.get("summary", {})
+    lines = [
+        f"{environment} OSM WRITE",
+        f"API: {proposal.api_target}",
+        f"OSM UID: {proposal.osm_uid}",
+        f"Proposal SHA-256: {proposal.digest}",
+        "Source: "
+        + json.dumps(proposal.payload.get("changeset_source"), ensure_ascii=False),
+    ]
+    for field, value in summary.items():
+        label = field.replace("_", " ").capitalize()
+        lines.append(f"{label}: {json.dumps(value, ensure_ascii=False)}")
+    lines.append(
+        "Confirm only if the reviewed changes and exact element operations are correct."
+    )
     try:
-        confirmation = await context.elicit(
-            (
-                f"{environment} OSM WRITE. "
-                f"Review {proposal.payload.get('summary', {})}. "
-                f"API: {proposal.api_target}. "
-                f"OSM UID: {proposal.osm_uid}. "
-                f"Proposal SHA-256: {proposal.digest}. "
-                "Confirm only if the map preview and exact element "
-                "operations are correct."
-            ),
-            ApplyConfirmation,
-        )
+        confirmation = await context.elicit("\n".join(lines), ApplyConfirmation)
     except Exception as exc:
         return _failure(
             "Host confirmation unavailable",
@@ -3528,6 +3491,15 @@ async def _request_host_confirmation(
         return _failure(
             "Confirmation declined",
             "The host did not approve this exact proposal digest",
+            reason=(
+                confirmation.action
+                if confirmation.action != "accept"
+                else (
+                    "missing_confirmation"
+                    if not confirmation.data or not confirmation.data.confirm
+                    else "digest_mismatch"
+                )
+            ),
         )
     return None
 
@@ -3551,7 +3523,8 @@ async def apply_osm_edit(
     When the user explicitly asks to publish or apply the exact reviewed
     proposal, call this tool immediately instead of asking another conversational
     confirmation. The tool itself asks the MCP host for the single final approval
-    before any OSM upload.
+    before upload unless the development server explicitly disables the form
+    for road or node tag changes. POI, transit and production require it.
     """
     proposal = _get_proposal(proposal_id)
     if proposal is None:
@@ -3571,39 +3544,20 @@ async def apply_osm_edit(
             "The exact reviewed digest is required",
         )
     if (
-        canonical_digest(proposal.payload, proposal.api_target, proposal.osm_uid)
-        != proposal_digest
+        proposal.payload.get("action") in POI_CREATE_ACTIONS
+        and changeset_id is not None
     ):
-        return _failure("Proposal digest mismatch", "Stored proposal content changed")
-    if proposal.payload.get("action") in POI_CREATE_ACTIONS:
-        stored = _PROPOSAL_STORE.get(proposal_id, include_expired=True)
-        if stored is None or stored.status == "EXPIRED":
-            return _failure("Unknown or expired proposal", "Create a fresh preview")
-        proposal.status = stored.status
-        if stored.status not in {"PREVIEWED", "AWAITING_APPROVAL", "APPLIED"}:
-            return _failure(
-                "Proposal is unavailable",
-                f"Proposal is {stored.status.lower()}; review the current revision",
-            )
-        if changeset_id is not None:
-            return _failure(
-                "Dedicated changeset required", "Omit changeset_id for POI creation"
-            )
-        if proposal.payload.get("blocking_issues"):
-            return _failure(
-                "Proposal is blocked",
-                "Resolve duplicate-search issues first",
-                blocking_issues=proposal.payload["blocking_issues"],
-            )
+        return _failure(
+            "Dedicated changeset required", "Omit changeset_id for POI creation"
+        )
+    rejection = _approval_blocker(proposal)
+    if rejection:
+        return rejection
     if proposal.status == "APPLIED":
         return await _apply_osm_edit_internal(
             proposal_id, proposal_digest, changeset_id
         )
-    if (
-        config.osm_require_host_confirmation
-        or not config.is_development_api
-        or proposal.payload.get("action") in POI_CREATE_ACTIONS
-    ):
+    if requires_host_confirmation(proposal.payload.get("action", "")):
         confirmation_failure = await _request_host_confirmation(proposal, context)
         if confirmation_failure is not None:
             return confirmation_failure
@@ -3644,6 +3598,9 @@ async def apply_track_road_edit(
             "Proposal digest mismatch",
             "The exact reviewed digest is required",
         )
+    rejection = _approval_blocker(proposal)
+    if rejection:
+        return rejection
     if proposal.status != "APPLIED":
         confirmation_failure = await _request_host_confirmation(proposal, context)
         if confirmation_failure is not None:

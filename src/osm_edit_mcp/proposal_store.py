@@ -82,13 +82,19 @@ class ProposalStore:
         self._initialized = False
 
     def _connect(self) -> sqlite3.Connection:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if self.path.parent.stat().st_uid == os.getuid():
-            os.chmod(self.path.parent, 0o700)
-        if self.path.is_symlink():
-            raise ProposalStoreError("Proposal database path must not be a symlink")
+        # The configured parent can be an existing shared folder or even HOME.
+        # Set permissions at creation, before SQLite creates the WAL and SHM.
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            if self.path.is_symlink() or not self.path.is_file():
+                raise ProposalStoreError(
+                    "Proposal database must be a regular file, not a symlink"
+                )
+            if os.name == "posix":
+                os.chmod(self.path, 0o600)
         connection = sqlite3.connect(str(self.path), timeout=30, isolation_level=None)
-        os.chmod(self.path, 0o600)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA busy_timeout=30000")
@@ -530,6 +536,28 @@ class ProposalStore:
                 (changeset_id, time.time(), proposal_id),
             )
 
+    def save_upload_evidence(
+        self, proposal_id: str, digest: str, receipt: Dict[str, Any]
+    ) -> None:
+        """Checkpoint a successful POST before readback, without completing the claim."""
+        with self._connection() as connection:
+            saved = connection.execute(
+                """
+                UPDATE proposals SET receipt_json=?, updated_at=?
+                WHERE proposal_id=? AND digest=? AND changeset_id=?
+                    AND status='APPLYING' AND receipt_json IS NULL
+                """,
+                (
+                    json.dumps(receipt, ensure_ascii=False),
+                    time.time(),
+                    proposal_id,
+                    digest,
+                    receipt["changeset_id"],
+                ),
+            )
+            if saved.rowcount != 1:
+                raise ProposalStoreError("The upload claim or its evidence changed")
+
     def finish(
         self,
         proposal_id: str,
@@ -648,6 +676,14 @@ class ProposalStore:
         query += " ORDER BY created_at DESC LIMIT ?"
         parameters.append(max(1, min(limit, 200)))
         with self._connection() as connection:
+            # Expire before filtering and LIMIT, including rows created by other
+            # processes. Once claimed, an upload is independent of preview TTL.
+            now = time.time()
+            connection.execute(
+                "UPDATE proposals SET status='EXPIRED', updated_at=? "
+                "WHERE status IN ('PREVIEWED','AWAITING_APPROVAL') AND expires_at<=?",
+                (now, now),
+            )
             return [
                 self._from_row(row)
                 for row in connection.execute(query, parameters).fetchall()

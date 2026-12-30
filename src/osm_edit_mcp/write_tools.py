@@ -7,6 +7,7 @@ from defusedxml.ElementTree import fromstring as parse_xml
 from mcp.types import ToolAnnotations
 
 from .app import mcp, profile_tool
+from .auth import authentication_hint
 from .config import config, logger
 from .http_client import describe_exception, get_authenticated_client
 from .natural_language import (
@@ -61,7 +62,7 @@ async def create_changeset(
             return {
                 "success": False,
                 "error": "No authentication token",
-                "message": "Changeset creation requires OAuth authentication. Run 'python oauth_auth.py' to authenticate.",
+                "message": "Changeset creation requires OAuth authentication. " + authentication_hint(),
             }
 
         changeset_tags = {
@@ -137,7 +138,7 @@ async def close_changeset(changeset_id: int) -> Dict[str, Any]:
             return {
                 "success": False,
                 "error": "No authentication token",
-                "message": "Changeset closing requires OAuth authentication. Run 'python oauth_auth.py' to authenticate.",
+                "message": "Changeset closing requires OAuth authentication. " + authentication_hint(),
             }
 
         url = f"{config.current_api_base_url}/changeset/{changeset_id}/close"
@@ -208,7 +209,7 @@ async def create_osm_node(
             return {
                 "success": False,
                 "error": "Authentication required",
-                "message": "Node creation requires OAuth authentication. Run 'python oauth_auth.py' to authenticate.",
+                "message": "Node creation requires OAuth authentication. " + authentication_hint(),
             }
 
         # Create node via OSM API
@@ -415,7 +416,7 @@ async def update_osm_node(
             return {
                 "success": False,
                 "error": "Authentication required",
-                "message": "Node update requires OAuth authentication. Run 'python oauth_auth.py' to authenticate.",
+                "message": "Node update requires OAuth authentication. " + authentication_hint(),
             }
 
         # First, get the current node to retrieve version

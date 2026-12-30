@@ -10,6 +10,7 @@ from pydantic import Field
 
 from . import track_tools
 from .app import profile_tool
+from .proposal_store import StoredProposal
 from .auth import verify_write_identity
 from .config import config
 from .http_client import describe_exception, get_authenticated_client, get_public_client
@@ -367,7 +368,7 @@ async def preview_bus_route_master_update(
         )
 
 
-def master_review_html(proposal: track_tools.Proposal) -> str:
+def master_review_html(proposal: StoredProposal, intro: str) -> str:
     payload = proposal.payload
     reviewed = {
         key: payload[key]
@@ -386,13 +387,8 @@ def master_review_html(proposal: track_tools.Proposal) -> str:
         links.append(
             f'<li><a href="{url}">OSM relation {ref}</a> {html.escape(label)}</li>'
         )
-    return (
-        "<!doctype html><meta charset=utf-8><title>Review bus route master</title>"
-        "<h1>Review bus route master</h1><ol>"
-        + "".join(links)
-        + "</ol><pre>"
-        + html.escape(json.dumps(reviewed, indent=2, ensure_ascii=False))
-        + "</pre><p>SHA-256 "
-        + html.escape(proposal.digest)
-        + "</p>"
+    return track_tools.review_page(
+        "Review bus route master",
+        intro + "<h2>Directions</h2><ol>" + "".join(links) + "</ol><pre>"
+        + html.escape(json.dumps(reviewed, indent=2, ensure_ascii=False)) + "</pre>",
     )

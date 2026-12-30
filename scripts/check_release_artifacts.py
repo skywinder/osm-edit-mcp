@@ -39,6 +39,8 @@ EXPECTED_WHEEL_FILES = {
     "osm_edit_mcp/polygon_tools.py",
     "osm_edit_mcp/polygon_verification.py",
     "osm_edit_mcp/server.py",
+    "osm_edit_mcp/proposal_review.py",
+    "osm_edit_mcp/review.css",
     "osm_edit_mcp/track_tools.py",
     "osm_edit_mcp/trace_view.html",
 }
@@ -131,7 +133,7 @@ def validate_wheel(wheel: Path, project: dict[str, Any]) -> None:
             raise SystemExit(f"wheel contains forbidden files: {forbidden}")
 
         entrypoints = archive.read(entrypoint_paths[0]).decode("utf-8")
-        expected = "osm-edit-mcp = osm_edit_mcp.server:main"
+        expected = "osm-edit-mcp = osm_edit_mcp.cli:main"
         if expected not in entrypoints:
             raise SystemExit(f"wheel is missing console entry point {expected!r}")
 

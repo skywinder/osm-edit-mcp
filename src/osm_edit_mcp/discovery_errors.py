@@ -39,8 +39,10 @@ def retry_after(value: str | None, now: float) -> float | None:
 def failure(exc: Exception, message: str) -> dict[str, Any]:
     if isinstance(exc, DiscoveryError):
         code, retryable, delay = exc.code, exc.retryable, exc.retry_after_seconds
-    elif isinstance(exc, (httpx.TransportError, TimeoutError)):
+    elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         code, retryable, delay = "upstream_timeout", True, None
+    elif isinstance(exc, httpx.TransportError):
+        code, retryable, delay = "upstream_transport_error", True, None
     elif isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         code = "rate_limited" if status == 429 else "upstream_http_error"
@@ -52,8 +54,15 @@ def failure(exc: Exception, message: str) -> dict[str, Any]:
         code, retryable, delay = "invalid_upstream_response", False, None
     # Do not include complete request URLs or upstream response bodies.
     detail = str(exc) if isinstance(exc, ValueError) else code.replace("_", " ")
+    if not retryable:
+        step = "Check the inputs and the selected service before trying again."
+    elif delay is not None:
+        step = f"Wait at least {math.ceil(delay)} seconds before retrying."
+    else:
+        step = "Retry later. Do not interpret the failure as an empty result."
     return {
         "success": False,
+        "next_steps": [step],
         "message": message,
         "error": detail,
         "error_details": {

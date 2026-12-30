@@ -243,8 +243,8 @@ For a platform mapped as a way or multipolygon, use typed `stop_members`. Check 
    ```
 
    In production, the MCP client prompts for final confirmation of that digest. POI creation, polygon creation, and bus edits require confirmation in development too.
-3. `verify_osm_edit` takes the same `proposal_id` and compares the uploaded objects with the proposal. Look for the changeset link, object IDs, and versions in the publication result. If the status is `RECONCILE_REQUIRED`, verify the original proposal to determine the upload outcome before retrying.
+3. `verify_osm_edit` takes the same `proposal_id` and compares the uploaded objects with the proposal. Look for the changeset link, object IDs, and versions in the publication result. If the status is `RECONCILE_REQUIRED`, verify the original proposal and inspect the original changeset. Never repeat an uncertain upload.
 
-`list_edit_proposals` returns stored proposals and their statuses. Open `preview_uri` if your client supports it, or inspect the GeoJSON in the response. [Preview, publish, and verify a proposal](mcp-usage-examples.md)
+`list_edit_proposals` returns stored proposals and their statuses. Open `preview_uri` or call `get_edit_proposal` for the saved operations and next steps. [Preview, publish, and verify a proposal](mcp-usage-examples.md)
 
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.

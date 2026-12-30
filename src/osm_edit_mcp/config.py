@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ._version import __version__
@@ -16,6 +16,26 @@ from ._version import __version__
 PRODUCTION_API_BASE_URL = "https://api.openstreetmap.org/api/0.6"
 DEVELOPMENT_API_BASE_URL = "https://api06.dev.openstreetmap.org/api/0.6"
 DEFAULT_OVERPASS_URL = "https://overpass.nextgis.com/api/interpreter"
+
+
+def provider_host(url: str, *, base: bool = False) -> str:
+    """Return only the public hostname or fail before creating a client."""
+    try:
+        parsed = urlparse(url)
+        if (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname
+            and not any(ch.isspace() for ch in parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.fragment
+            and not (base and parsed.query)
+            and parsed.port != 0
+        ):
+            return parsed.hostname
+    except ValueError:
+        pass
+    raise ValueError("Expected a valid HTTP(S) URL without credentials or a fragment")
 
 
 def validated_env_file(value: str | None) -> Path | None:
@@ -153,11 +173,42 @@ class OSMConfig(BaseSettings):
         default="", description="Legacy field for backward compatibility"
     )
 
+    @field_validator("log_level")
+    @classmethod
+    def valid_log_level(cls, value: str) -> str:
+        level = value.upper()
+        if not isinstance(logging.getLevelName(level), int):
+            raise ValueError("Use DEBUG, INFO, WARNING, ERROR or CRITICAL")
+        return level
+
     @model_validator(mode="after")
     def validate_api_target_mode(self) -> "OSMConfig":
         """Reject a known dev/production target that contradicts its mode."""
         self._validated_api_base_url()
         return self
+
+    def provider_checks(self) -> tuple[dict[str, dict[str, str | None]], list[str]]:
+        """Check only active endpoints, without sending queries or printing private URLs."""
+        urls = {"overpass": self.osm_overpass_url}
+        if self.osm_tool_profile != "road-inspection":
+            urls["nominatim"] = self.osm_nominatim_url
+        providers: dict[str, dict[str, str | None]] = {}
+        steps: list[str] = []
+        for name, url in urls.items():
+            try:
+                host = provider_host(url, base=name == "nominatim")
+                providers[name] = {"host": host, "status": "configured"}
+            except ValueError:
+                providers[name] = {"host": None, "status": "invalid_url"}
+                kind = (
+                    "base URL without query parameters"
+                    if name == "nominatim"
+                    else "URL"
+                )
+                steps.append(
+                    f"Set OSM_{name.upper()}_URL to an HTTP(S) {kind} without credentials or a fragment."
+                )
+        return providers, steps
 
     def _selected_api_base_url(self) -> str:
         return (
@@ -325,7 +376,9 @@ def setup_logging() -> logging.Logger:
 
     # Log configuration info
     logger.info(f"OSM Edit MCP Server v{config.mcp_server_version}")
-    if config.osm_tool_profile == "road-inspection":
+    if config.osm_tool_profile == "discovery":
+        logger.info("Place discovery uses Nominatim and Overpass")
+    elif config.osm_tool_profile == "road-inspection":
         logger.info("Road inspection reads road geometry via Overpass")
     else:
         logger.info("API environment: %s", config.api_environment)

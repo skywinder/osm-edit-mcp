@@ -1,4 +1,4 @@
-"""Verify a GPX road upload against the approved operations and OSM history."""
+"""Verify a GPX road or node tag upload against the approved operations and OSM history."""
 
 from decimal import Decimal
 from typing import Any, Sequence
@@ -14,7 +14,17 @@ ElementKey = tuple[str, int]
 Record = dict[str, Any]
 
 
-def _road_operations(payload: Record) -> dict[ElementKey, tuple[str, Record]]:
+def _operations(payload: Record) -> dict[ElementKey, tuple[str, Record]]:
+    if payload.get("action") == "node_tag_update":
+        if len(payload["modify_nodes"]) != 1 or any(
+            payload.get(key)
+            for key in ("create_nodes", "create_ways", "modify_ways", "delete_nodes")
+        ):
+            raise ValueError("Expected exactly one approved node tag update")
+        node = payload["modify_nodes"][0]
+        node_id = _positive_id(node["id"], "Approved node ID")
+        _positive_id(node["version"], "Approved node version")
+        return {("node", node_id): ("modify", node)}
     if payload.get("action") not in {"create", "update"} or payload.get("modify_nodes"):
         raise ValueError("Expected a GPX road proposal")
     operations = {}
@@ -52,7 +62,7 @@ def _road_mapping(
         or len(diff) != len(operations)
     ):
         raise ValueError(
-            "Road diff must contain exactly one row per approved operation"
+            "Upload diff must contain exactly one row per approved operation"
         )
 
     # A new node may also not alias a positive reference that was only read
@@ -96,7 +106,9 @@ def _road_mapping(
         elif new_id != key[1]:
             raise ValueError("Existing road element ID changed")
         elif action == "modify" and version != element["version"] + 1:
-            raise ValueError("Modified way version differs from the approved operation")
+            raise ValueError(
+                "Modified element version differs from the approved operation"
+            )
         elif action == "delete" and version != 0 and version < element["version"]:
             raise ValueError("Invalid conditional node deletion version")
         mapping[key] = new_id
@@ -160,7 +172,7 @@ def _verify_element(
             raise ValueError("Expected a deleted historical node")
         return "deleted"
     if visible != "true":
-        raise ValueError("Expected a visible historical road element")
+        raise ValueError("Expected a visible historical element")
     if element.tag == "node":
         _verify_node(element, expected)
     else:
@@ -185,7 +197,7 @@ def _verify_element(
     return "created" if action == "create" else "modified"
 
 
-async def verify_road_upload(
+async def verify_versioned_upload(
     client: Any,
     diff_results: Sequence[Record],
     payload: Record,
@@ -196,7 +208,7 @@ async def verify_road_upload(
     record: Record = {}
     try:
         _positive_id(changeset_id, "Changeset ID")
-        operations = _road_operations(payload)
+        operations = _operations(payload)
         mapping = _road_mapping(operations, diff_results, payload)
         for row in diff_results:
             kind, element_id = row["type"], row["new_id"]
@@ -238,24 +250,34 @@ async def verify_road_upload(
     return {"status": "verified", "verified": verified, "failures": []}
 
 
-async def verify_stored_road_upload(client: Any, proposal: StoredProposal) -> Record:
+# Keep the original entry point for callers of the road-only helper.
+verify_road_upload = verify_versioned_upload
+
+
+async def verify_stored_upload(client: Any, proposal: StoredProposal) -> Record:
     """Recheck an existing receipt using its original proposal and changeset."""
     receipt = proposal.receipt or {}
     if (
         canonical_digest(proposal.payload, proposal.api_target, proposal.osm_uid)
         != proposal.digest
+        or proposal.api_target != config.current_api_base_url
         or proposal.changeset_id is None
-        or receipt.get("changeset_id") != proposal.changeset_id
+        or type(receipt.get("changeset_id")) is not int
+        or receipt["changeset_id"] != proposal.changeset_id
+        or receipt.get("proposal_id", proposal.proposal_id) != proposal.proposal_id
+        or receipt.get("proposal_digest", proposal.digest) != proposal.digest
+        or receipt.get("api_target", proposal.api_target) != proposal.api_target
+        or receipt.get("osm_uid", proposal.osm_uid) != proposal.osm_uid
     ):
         return {
             "status": "verification_incomplete",
             "verified": [],
             "failures": [
                 {
-                    "verification_error": "Road receipt does not match its proposal or changeset"
+                    "verification_error": "Upload receipt does not match its proposal or changeset"
                 }
             ],
         }
-    return await verify_road_upload(
+    return await verify_versioned_upload(
         client, receipt.get("diff_results", []), proposal.payload, proposal.changeset_id
     )

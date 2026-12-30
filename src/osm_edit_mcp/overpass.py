@@ -5,11 +5,10 @@ import time
 from collections import OrderedDict
 from copy import deepcopy
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlparse
 
 import httpx
 
-from .config import config
+from .config import config, provider_host
 from .discovery_errors import DiscoveryError, retry_after
 from .http_client import get_public_client
 
@@ -29,16 +28,7 @@ class OverpassExecutor:
         total_timeout: float = 35,
     ) -> None:
         self.endpoint = endpoint or config.osm_overpass_url
-        parsed = urlparse(self.endpoint)
-        if (
-            parsed.scheme not in ("https", "http")
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-        ):
-            raise ValueError(
-                "Overpass endpoint must be an HTTP(S) URL without credentials"
-            )
+        provider_host(self.endpoint)
         self.client_factory = client_factory
         self.sleep, self.wall_clock, self.clock = sleep, wall_clock, clock
         self.ttl, self.cache_size = ttl, cache_size
@@ -50,7 +40,8 @@ class OverpassExecutor:
     async def execute(self, query: str) -> dict[str, Any]:
         try:
             return await asyncio.wait_for(
-                self._execute(query), timeout=self.total_timeout
+                self._execute(query, self.clock() + self.total_timeout),
+                timeout=self.total_timeout,
             )
         except asyncio.TimeoutError as exc:
             raise DiscoveryError(
@@ -59,7 +50,7 @@ class OverpassExecutor:
                 retryable=True,
             ) from exc
 
-    async def _execute(self, query: str) -> dict[str, Any]:
+    async def _execute(self, query: str, deadline: float) -> dict[str, Any]:
         async with self.gate:
             cached = self.cache.get(query)
             if cached and cached[0] > self.clock():
@@ -74,6 +65,7 @@ class OverpassExecutor:
                     retry_after_seconds=remaining,
                 )
             async with self.client_factory() as client:
+                retried_duplicate = False
                 for attempt in range(3):
                     try:
                         response = await asyncio.wait_for(
@@ -100,9 +92,9 @@ class OverpassExecutor:
                                 self.blocked_until, self.clock() + delay
                             )
                         # Do not shorten a server cooldown to fit our wait budget.
-                        if delay > 30:
+                        if delay > 30 or self.clock() + delay >= deadline:
                             raise DiscoveryError(
-                                f"Overpass Retry-After {value} exceeds the 30s "
+                                f"Overpass Retry-After {delay:g}s exceeds the remaining "
                                 "retry wait budget; retry later",
                                 "rate_limited",
                                 retryable=True,
@@ -113,11 +105,45 @@ class OverpassExecutor:
                         await self.sleep(delay)
                         continue
                     response.raise_for_status()
-                    data = response.json()
+                    try:
+                        data = response.json()
+                    except ValueError as exc:
+                        if b"::duplicate_query" in response.content:
+                            # Our queries declare a 25-second execution window.
+                            # Wait for the dispatcher to expire the earlier request.
+                            requested = retry_after(
+                                response.headers.get("Retry-After"), self.wall_clock()
+                            )
+                            delay = max(26.0, requested or 0.0)
+                            if requested is not None:
+                                self.blocked_until = max(
+                                    self.blocked_until, self.clock() + requested
+                                )
+                            if (
+                                not retried_duplicate
+                                and attempt < 2
+                                and delay <= 30
+                                and self.clock() + delay < deadline
+                            ):
+                                retried_duplicate = True
+                                await self.sleep(delay)
+                                continue
+                            raise DiscoveryError(
+                                "Overpass is suppressing an identical query; retry later",
+                                "duplicate_query",
+                                retryable=True,
+                                retry_after_seconds=delay,
+                            ) from exc
+                        raise DiscoveryError(
+                            "Overpass returned a non-JSON response; retry later",
+                            "invalid_upstream_response",
+                            retryable=True,
+                        ) from exc
                     if (
                         not isinstance(data, dict)
                         or data.get("remark")
                         or not isinstance(data.get("elements"), list)
+                        or any(not isinstance(item, dict) for item in data["elements"])
                     ):
                         raise DiscoveryError(
                             "Overpass returned an incomplete or invalid result; "

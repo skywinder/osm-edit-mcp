@@ -314,7 +314,7 @@ class OSMOAuth:
         return identity
 
 
-async def main(argv: list[str] | None = None) -> None:
+async def main(argv: list[str] | None = None) -> int:
     """Main OAuth authentication flow."""
     print("🚀 OSM Edit MCP Server - OAuth Authentication")
     print("=" * 50)
@@ -333,9 +333,9 @@ async def main(argv: list[str] | None = None) -> None:
     }
     unknown_args = args - valid_args
     if unknown_args:
-        print(f"Unknown argument: {sorted(unknown_args)[0]}")
+        print("Unknown argument")
         print("Use --help for usage information")
-        return
+        return 2
 
     if "-h" in args or "--help" in args:
         print("Usage:")
@@ -348,20 +348,20 @@ async def main(argv: list[str] | None = None) -> None:
             "  # Intentionally change OSM account"
         )
         print("  osm-edit-mcp auth --no-browser   # Print URL without opening it")
-        return
+        return 0
 
     prod_requested = bool(args & {"--prod", "--production"})
     dev_requested = bool(args & {"--dev", "--development"})
     if prod_requested and dev_requested:
         print("Choose either --prod or --dev, not both")
-        return
+        return 2
 
     force_reauthorize = "--reauthorize" in args
     allow_account_change = "--allow-account-change" in args
     open_browser = "--no-browser" not in args
     if allow_account_change and not force_reauthorize:
         print("--allow-account-change requires --reauthorize")
-        return
+        return 2
 
     # Determine which API to use
     use_dev_api = True  # Default to dev for safety
@@ -390,7 +390,7 @@ async def main(argv: list[str] | None = None) -> None:
             print(
                 "Please set OSM_PROD_CLIENT_ID and OSM_PROD_CLIENT_SECRET in the configured private environment file"
             )
-        return
+        return 1
 
     # Test if we already have valid authentication
     print("\n📋 Testing existing authentication...")
@@ -398,7 +398,7 @@ async def main(argv: list[str] | None = None) -> None:
     existing_identity = await oauth.test_authentication(stored_token)
     if not force_reauthorize and existing_identity:
         print("🎉 You're already authenticated! Ready to use the MCP server.")
-        return
+        return 0
     if force_reauthorize:
         print(
             "♻️  Reauthorization requested; preserving the existing token until exchange"
@@ -419,7 +419,7 @@ async def main(argv: list[str] | None = None) -> None:
             "To intentionally authorize another account, rerun with "
             "--reauthorize --allow-account-change"
         )
-        return
+        return 1
 
     print("\n🔐 Starting OAuth authentication flow...")
 
@@ -431,8 +431,10 @@ async def main(argv: list[str] | None = None) -> None:
     # Try to open URL in browser
     if open_browser:
         try:
-            webbrowser.open(auth_url)
-            print("🌐 Opening browser automatically...")
+            if webbrowser.open(auth_url):
+                print("🌐 Opening browser automatically...")
+            else:
+                print("Open the authorization URL above in your browser.")
         except Exception:
             print(
                 "⚠️  Could not open browser automatically. "
@@ -443,12 +445,14 @@ async def main(argv: list[str] | None = None) -> None:
         "\n📋 Step 2: After authorizing, you'll be redirected to a URL that starts with:"
     )
     print(f"   {oauth.redirect_uri}?code=...")
+    print("A localhost connection error after approval is expected. Copy the full URL")
+    print("from the browser address bar. Paste it only into this hidden local prompt.")
 
     # Get authorization code from user
     print("\n📝 Step 3: Please paste the full redirect URL here:")
     redirect_url = _prompt_for_redirect_url()
     if redirect_url is None:
-        return
+        return 1
 
     # Parse authorization code
     try:
@@ -457,21 +461,21 @@ async def main(argv: list[str] | None = None) -> None:
 
         if "code" not in query_params:
             print("❌ No authorization code found in URL")
-            return
+            return 1
 
         returned_state = query_params.get("state", [None])[0]
         if not returned_state or not secrets.compare_digest(
             returned_state, oauth.state
         ):
             print("❌ OAuth state mismatch; refusing the authorization response")
-            return
+            return 1
 
         authorization_code = query_params["code"][0]
         print("✅ Found authorization code")
 
     except Exception as e:
         print(f"❌ Error parsing redirect URL: {type(e).__name__}")
-        return
+        return 1
 
     # Step 4: Exchange code for token
     print("\n🔄 Step 4: Exchanging authorization code for access token...")
@@ -491,16 +495,22 @@ async def main(argv: list[str] | None = None) -> None:
             print("\n📋 Next steps:")
             print("1. Verify get_edit_capabilities reports the intended account")
             print("2. Prepare and review a preview without writing to OSM")
-            print("3. Apply only after exact digest and MCP host confirmation")
+            print(
+                "3. Publish only after explicit approval of the exact proposal digest"
+            )
+            return 0
 
         else:
             print("❌ Authentication validation failed")
     else:
         print("❌ Token exchange failed")
+    return 1
 
 
 def run(argv: list[str] | None = None) -> None:
-    asyncio.run(main(argv))
+    status = asyncio.run(main(argv))
+    if status:
+        raise SystemExit(status)
 
 
 if __name__ == "__main__":

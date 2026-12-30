@@ -65,9 +65,7 @@ def test_existing_token_metadata_is_loaded_without_exposing_secrets(
 
     monkeypatch.setattr(oauth_auth.keyring, "get_password", unavailable)
 
-    token, has_existing_record = OSMOAuth(
-        use_dev_api=True
-    ).load_existing_token_record()
+    token, has_existing_record = OSMOAuth(use_dev_api=True).load_existing_token_record()
 
     output = capsys.readouterr().out
     assert token == {}
@@ -85,9 +83,7 @@ def test_malformed_token_metadata_does_not_abort_reauthorization(monkeypatch):
 
     monkeypatch.setattr(oauth_auth.keyring, "get_password", get_password)
 
-    token, has_existing_record = OSMOAuth(
-        use_dev_api=True
-    ).load_existing_token_record()
+    token, has_existing_record = OSMOAuth(use_dev_api=True).load_existing_token_record()
 
     assert token == {}
     assert has_existing_record is True
@@ -207,3 +203,65 @@ async def test_token_save_failure_is_sanitized(monkeypatch, capsys):
     assert result is None
     assert "RuntimeError" in output
     assert "candidate-secret-must-not-appear" not in output
+
+
+@pytest.mark.parametrize(
+    "args", [["--dev", "--prod"], ["--allow-account-change"], ["--invalid-secret"]]
+)
+def test_invalid_auth_options_fail_without_echoing_inputs(args, capsys):
+    with pytest.raises(SystemExit) as error:
+        oauth_auth.run(args)
+    assert error.value.code == 2
+    assert "invalid-secret" not in capsys.readouterr().out
+
+
+def test_auth_missing_credentials_and_help():
+    oauth_auth.run(["--help"])
+    with pytest.raises(SystemExit) as error:
+        oauth_auth.run(["--dev", "--no-browser"])
+    assert error.value.code == 1
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        ("cancel", 1),
+        ("denied", 1),
+        ("wrong_state", 1),
+        ("exchange", 1),
+        ("rejected", 1),
+        ("saved", 0),
+        ("existing", 0),
+    ],
+)
+@pytest.mark.asyncio
+async def test_auth_exit_status_matches_result(monkeypatch, capsys, outcome, status):
+    from unittest.mock import AsyncMock, Mock
+
+    monkeypatch.setenv("OSM_DEV_CLIENT_ID", "example")
+    monkeypatch.setenv("OSM_DEV_CLIENT_SECRET", "never-print-this")
+    oauth = OSMOAuth()
+    oauth.load_existing_token_record = Mock(return_value=({}, False))
+    identity = {"user_id": 42}
+    oauth.test_authentication = AsyncMock(
+        return_value=identity if outcome == "existing" else None
+    )
+    oauth.exchange_code_for_token = AsyncMock(
+        return_value=(
+            None if outcome == "exchange" else {"access_token": "never-print-this"}
+        )
+    )
+    oauth.validate_and_save_token = AsyncMock(
+        return_value=identity if outcome == "saved" else None
+    )
+    monkeypatch.setattr(oauth_auth, "OSMOAuth", lambda **kwargs: oauth)
+    url = {
+        "cancel": None,
+        "denied": oauth.redirect_uri + "?error=access_denied",
+        "wrong_state": oauth.redirect_uri + "?code=never-print-this&state=x",
+    }.get(outcome, f"{oauth.redirect_uri}?code=never-print-this&state={oauth.state}")
+    monkeypatch.setattr(oauth_auth, "_prompt_for_redirect_url", lambda: url)
+    assert await oauth_auth.main(["--dev", "--no-browser"]) == status
+    assert "never-print-this" not in capsys.readouterr().out
+    if outcome in {"cancel", "denied", "wrong_state", "existing"}:
+        oauth.exchange_code_for_token.assert_not_called()

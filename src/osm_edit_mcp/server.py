@@ -11,6 +11,7 @@ from .app import app, mcp
 from .config import USER_AGENT, OSMConfig, config, logger, setup_logging
 from .edit_tools import (
     get_edit_capabilities,
+    get_edit_proposal,
     inspect_map_context,
     list_edit_proposals,
     verify_osm_edit,
@@ -36,7 +37,7 @@ from .natural_language import (
 )
 from .node_tools import preview_node_create, review_node_create_duplicates
 from .polygon_tools import preview_poi_polygon_create, review_poi_polygon_duplicates
-from .prompts import review_gpx_road_edit
+from .prompts import review_bus_route, review_gpx_road_edit, review_poi_edit
 from .read_tools import (
     check_authentication,
     export_osm_data,
@@ -181,6 +182,7 @@ __all__ = [
     "get_changeset_history",
     "get_current_user_info",
     "get_edit_capabilities",
+    "get_edit_proposal",
     "get_osm_elements_in_area",
     "get_osm_node",
     "get_osm_relation",
@@ -213,7 +215,9 @@ __all__ = [
     "review_poi_polygon_duplicates",
     "review_node_create_duplicates",
     "preview_track_road_edit",
+    "review_bus_route",
     "review_gpx_road_edit",
+    "review_poi_edit",
     "search_nearby_places",
     "search_osm_elements",
     "setup_logging",

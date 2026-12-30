@@ -52,8 +52,10 @@ limits apply at preview and again before upload.
    are preserved, not automatically declared correct; review them explicitly.
 5. Once the user explicitly asks to publish, call normal
    `apply_osm_edit(proposal_id, proposal_digest)` immediately; do not ask another
-   chat question. The client must support genuine structured MCP form
-   elicitation as the single final confirmation. Display the
+   chat question. Production and the default development setup require
+   structured MCP form elicitation. Only an explicitly configured development
+   server can disable this form for tag edits. Check `confirmation_required`.
+   When the form is required, display the
    actual server request and collect the human response for `confirm` and the
    full `proposal_digest`. Only relay that real response; never synthesize or
    automatically accept it. A host returning `accept` with `{}` cannot approve
@@ -64,9 +66,11 @@ limits apply at preview and again before upload.
    snapshot coverage and unchanged ID/version/coordinates; live ID, version,
    visibility, tags and coordinates must still match the preview snapshot.
 7. Upload verification requires exactly the approved node diff result (same ID,
-   next version), then exact tag and coordinate readback. Missing/wrong diff or
-   readback becomes `RECONCILE_REQUIRED`; do not retry. Finally call
-   `verify_osm_edit` and re-fetch the node before reporting publication.
+   next version), then exact historical tag, coordinate and changeset readback.
+   If the result is uncertain, call `verify_osm_edit` on the original proposal.
+   A matching saved diff can resolve `RECONCILE_REQUIRED` without another upload.
+   If evidence is missing or inconsistent, inspect the changeset manually.
+   Fetch the current node separately to detect later edits.
 
 The existing durable proposal database allows a fresh stdio process to load a
 proposal by ID; use the same private configuration and state location. Rebuild

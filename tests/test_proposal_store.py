@@ -434,3 +434,80 @@ def test_concurrent_reconciliation_preserves_the_first_final_receipt(tmp_path):
     assert first.status == second.status == "APPLIED"
     assert first.receipt == second.receipt
     assert store.get(proposal.proposal_id).receipt == first.receipt
+
+
+@pytest.mark.parametrize("awaiting", [True, False])
+def test_list_expires_before_filter_and_limit(tmp_path, monkeypatch, awaiting):
+    store = ProposalStore(tmp_path / "proposals.sqlite")
+    now = [10]
+    monkeypatch.setattr(proposal_store.time, "time", lambda: now[0])
+    store.create("live", _payload(), "dev", 7, 100)
+    now[0] += 1
+    store.create("expired", _payload(), "dev", 7, 1)
+    if awaiting:
+        store.mark_awaiting_approval("expired")
+    claimed = store.create("active", _payload(), "dev", 7, 1)
+    store.claim("active", claimed.digest, "dev", 7)
+    now[0] += 1
+    assert [p.proposal_id for p in store.list("expired")] == ["expired"]
+    assert [p.proposal_id for p in store.list("PREVIEWED", limit=1)] == ["live"]
+    assert store.list("AWAITING_APPROVAL") == []
+    assert [p.proposal_id for p in store.list("APPLYING")] == ["active"]
+
+
+def test_database_permissions_preserve_existing_parent(tmp_path):
+    import os
+    import stat
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+    before = shared.stat().st_mode
+    for parent in (shared, tmp_path / "new"):
+        store = ProposalStore(parent / "proposals.sqlite")
+        store.create("one", _payload(), "dev", 7, 60)
+        if os.name == "posix":
+            with store._connection():
+                assert all(
+                    stat.S_IMODE(f.stat().st_mode) == 0o600 for f in parent.iterdir()
+                )
+    assert shared.stat().st_mode == before
+    if os.name == "posix":
+        assert stat.S_IMODE((tmp_path / "new").stat().st_mode) == 0o700
+
+
+def test_database_rejects_symlink_before_chmod(tmp_path):
+    target = tmp_path / "existing"
+    target.write_text("not a database")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating symlinks requires Windows developer mode or privilege")
+    before = target.stat().st_mode
+    with pytest.raises(ProposalStoreError, match="symlink"):
+        ProposalStore(link).list()
+    assert target.stat().st_mode == before
+    assert target.read_text() == "not a database"
+
+
+def test_upload_evidence_is_write_once_for_the_current_claim(tmp_path):
+    store = ProposalStore(tmp_path / "proposal.db")
+    proposal = store.create("p", _payload(), "dev", 7, 60)
+    pending = {"changeset_id": 123, "diff_results": [{"new_id": 11}]}
+    store.claim("p", proposal.digest, "dev", 7)
+    store.set_changeset_id("p", 123)
+    for digest, changeset in [("wrong", 123), (proposal.digest, 124)]:
+        with pytest.raises(ProposalStoreError):
+            store.save_upload_evidence("p", digest, {"changeset_id": changeset})
+    store.save_upload_evidence("p", proposal.digest, pending)
+    with pytest.raises(ProposalStoreError):
+        store.save_upload_evidence("p", proposal.digest, pending)
+    assert store.get("p").receipt == pending
+    final = {**pending, "verification": {"status": "verified"}}
+    store.finish("p", "APPLIED", receipt=final)
+    with pytest.raises(ProposalStoreError):
+        store.save_upload_evidence("p", proposal.digest, pending)
+    assert store.get("p").receipt == final

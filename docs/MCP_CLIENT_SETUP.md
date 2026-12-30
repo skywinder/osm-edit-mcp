@@ -10,8 +10,8 @@ before applying production edits.
 - **Place discovery:** `OSM_TOOL_PROFILE=discovery` exposes only
   `resolve_location`, `search_nearby_places`, and `get_place_details`. No OAuth
   setup or development edit is required. These tools are included in released
-  packages from version 0.2.2; use `uvx --from osm-edit-mcp==0.2.2 osm-edit-mcp`.
-- **Read-only GPX inspection** is available in version 0.6.0. Set
+  packages from version 0.2.2; use `uvx --from osm-edit-mcp==0.9.0 osm-edit-mcp`.
+- **Read-only GPX inspection** is available from version 0.6.0. Set
   `OSM_TOOL_PROFILE=road-inspection` to compare GPX surveys and inspect
   production road geometry without OAuth. [PyPI installation and setup](README.md#read-only-road-inspection)
 - **Editing and GPX:** the default `full` tool profile uses the `safe` write
@@ -115,11 +115,25 @@ OSM_EDIT_MCP_ENV_FILE=/absolute/path/to/private-dev.env \
   uvx osm-edit-mcp auth --dev
 ```
 
-For terminal diagnostics, run `uvx osm-edit-mcp doctor` with the same private
-environment file. The report shows OAuth state and expiry, the API target and
-the Valhalla status probe. Run `get_edit_capabilities` through the active
-MCP connection to see `production_confirmation.host_form_supported`.
-A standalone diagnostic has no MCP host, so this field is null there.
+After approval, the browser may show a connection error at the local
+callback because the helper has no listening web server. Copy the complete
+address from the browser into the hidden prompt in the terminal where you
+started the helper. The OAuth command returns 0 for success or help, 1 for
+a failed or cancelled authorization and 2 for invalid arguments.
+
+Run `uvx osm-edit-mcp doctor` with the same environment as the server.
+Use `doctor --strict` to return 1 for invalid search provider URLs or, in
+the full profile, an unverified OAuth write identity. Configuration errors
+such as an unknown profile exit with code 2. The diagnostic checks provider
+URL configuration only. Test a representative search through the active host
+to confirm connectivity.
+
+- Discovery skips both OAuth and local Valhalla.
+- Road inspection skips OAuth. Local Valhalla is optional for map matching.
+- The full profile reports OAuth state and expiry, the API target and local
+  Valhalla status. Call `get_edit_capabilities` through the active MCP
+  connection for `production_confirmation.host_form_supported`. This field
+  is null in a standalone terminal because the host is absent.
 
 For the separate production entry, use the production file and replace
 `--dev` with `--prod`. The helper defaults to development; setting

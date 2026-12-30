@@ -1,0 +1,42 @@
+:root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #193632; background: #f2f6f5 }
+* { box-sizing: border-box }
+body { margin: 0; padding: clamp(8px, 2vw, 24px) }
+main { margin: auto; max-width: 940px; background: white; border: 1px solid #cbdcd6; border-radius: 14px; padding: clamp(14px, 3vw, 32px); overflow-wrap: anywhere }
+header span { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #216254 }
+h1 { font-size: clamp(21px, 4vw, 28px); line-height: 1.25; margin: 4px 0 12px }
+h2 { font-size: 16px; margin: 0 0 6px }
+p, ul, ol { margin: 6px 0 }
+ul, ol { padding-left: 22px }
+.state, small { display: inline-block; padding: 3px 9px; border-radius: 5px; font-size: 12px; font-weight: 650; margin: 0 }
+.state, .added { color: #125642; background: #e1f3e9 }
+.state.attention, .removed, .alert { background: #ffebe7; color: #8e3021 }
+.changed { background: #e4effc; color: #224b81 }
+.next { color: #425e58; margin-bottom: 14px }
+table { width: 100%; border-spacing: 0; table-layout: fixed; margin: 16px 0 }
+caption { font-size: 18px; font-weight: 650; text-align: left; margin-bottom: 10px }
+th, td { text-align: left; padding: 10px; border-bottom: 1px solid #dde8e4; vertical-align: top; white-space: pre-wrap }
+thead th { background: #edf4f2 }
+tbody th { font-weight: 500 }
+tbody small { display: block; width: fit-content; margin-top: 5px }
+em, dt { color: #506b64 }
+dl { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 7px 14px; margin: 20px 0 }
+dd { margin: 0; white-space: pre-wrap }
+code, pre { font: 0.92em/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+pre { background: #f3f6f5; padding: 12px; border-radius: 8px }
+.warning, .alert { border-radius: 8px; margin: 16px 0; padding: 12px 15px }
+.warning { background: #fff5de; color: #694006 }
+details { margin: 16px 0 }
+summary { font-weight: 600; cursor: pointer; padding: 6px 0 }
+a { color: #165ea1 }
+:focus-visible { outline: 3px solid #0965a8; outline-offset: 2px }
+canvas { width: 100%; height: auto; aspect-ratio: 1200 / 760; display: block; background: #e8eee4; border-radius: 9px }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 12px 0 }
+.swatch { display: inline-block; width: 18px; height: 4px; margin-right: 6px; vertical-align: middle }
+section { margin-top: 16px }
+@media (max-width: 520px) {
+  body { font-size: 14px }
+  dl { grid-template-columns: 1fr; gap: 2px }
+  dt { margin-top: 5px; font-size: 12px; font-weight: 650 }
+  th, td { padding: 8px 4px }
+  small { padding: 2px 5px }
+}

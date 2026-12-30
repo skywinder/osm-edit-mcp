@@ -7,6 +7,52 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+### Added
+
+- Reopen a saved edit with `get_edit_proposal` in the full profile. Inspect
+  the target, status, source, exact operations and next steps in a text-only
+  client. The HTML view also shows a before/after table for node tags.
+- Start a guided POI or directional bus review with `review_poi_edit` or
+  `review_bus_route`. Both prompts stop at preview.
+- Run `doctor --strict` to check provider URL configuration and, for the full
+  profile, verified write access. Use `validate_coordinates` with
+  `reverse_geocode=false` for local range checks.
+
+### Changed
+
+- Diagnostics follow the selected profile. Read-only profiles skip OAuth.
+  Discovery also skips Valhalla. Public provider checks validate configuration
+  without sending a search. The OAuth command now exits with a nonzero status
+  on failure. Update scripts that previously assumed it always returned zero.
+- Proposal lists reflect expiry before filtering. Host forms summarize the
+  proposed changes, and previews describe the actual confirmation policy.
+  Production edits still require a human response bound to the exact digest.
+
+### Fixed
+
+- Save the upload mapping before readback. After a cancellation or restart,
+  `verify_osm_edit` can reconcile road and node tag edits against the original
+  changeset and historical versions when the evidence matches. An uncertain
+  upload without sufficient evidence still needs manual inspection. Never
+  repeat the upload to check its outcome.
+- Clear old bus and GPX review controls on a new request, error or cancellation.
+  Keep map proportions and keyboard access on narrow screens.
+- Respect the configured Nominatim service for reverse lookups. Retry an
+  Overpass duplicate query once when the time budget allows. Report malformed
+  provider data as an upstream failure and count repeated tag values correctly.
+- Limit local Valhalla requests to 5,000 observations while retaining both
+  endpoints and reporting unmatched spans in the original selection.
+- Preserve existing directory permissions when opening the proposal database
+  and remove the dependency on a POSIX user ID.
+
+### Upgrade
+
+- Restart the MCP host and refresh its tool and prompt lists. Keep the same
+  private configuration and proposal database. No database migration is
+  required. Discovery and road inspection retain their read-only tool sets.
+
 ## [0.8.1] - 2026-12-15
 
 ### Changed
@@ -275,7 +321,9 @@ release does not implement them or weaken account/API-bound edit safeguards.
 - Production writes fail closed when the host cannot provide digest-bound
   elicitation.
 
-[Unreleased]: https://github.com/skywinder/osm-edit-mcp/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/skywinder/osm-edit-mcp/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/skywinder/osm-edit-mcp/compare/v0.8.1...v0.9.0
+[0.8.1]: https://github.com/skywinder/osm-edit-mcp/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/skywinder/osm-edit-mcp/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/skywinder/osm-edit-mcp/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/skywinder/osm-edit-mcp/compare/v0.6.0...v0.7.0

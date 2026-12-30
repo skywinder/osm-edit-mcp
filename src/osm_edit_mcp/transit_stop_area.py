@@ -10,6 +10,7 @@ from pydantic import Field
 
 from . import track_tools
 from .app import profile_tool
+from .proposal_store import StoredProposal
 from .auth import verify_write_identity
 from .config import config
 from .http_client import describe_exception, get_authenticated_client, get_public_client
@@ -240,13 +241,11 @@ async def preview_bus_stop_area(
         )
 
 
-def stop_area_review_html(proposal: track_tools.Proposal) -> str:
+def stop_area_review_html(proposal: StoredProposal, intro: str) -> str:
     payload = proposal.payload
     changes = html.escape(
         json.dumps(payload["_review"]["changes"], ensure_ascii=False, indent=2)
     )
-    return (
-        "<!doctype html><meta charset=utf-8><title>Review bus stop area</title>"
-        f"<h1>Review bus stop area</h1><pre>{changes}</pre>"
-        f"<p>SHA-256 {html.escape(proposal.digest)}</p>"
+    return track_tools.review_page(
+        "Review bus stop area", intro + f"<h2>Changes</h2><pre>{changes}</pre>"
     )

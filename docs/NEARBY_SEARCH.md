@@ -13,7 +13,7 @@ not. Environment values are strings.
 ```json
 {
   "command": "uvx",
-  "args": ["--from", "osm-edit-mcp==0.2.2", "osm-edit-mcp"],
+  "args": ["--from", "osm-edit-mcp==0.9.0", "osm-edit-mcp"],
   "env": {"OSM_TOOL_PROFILE": "discovery"}
 }
 ```
@@ -124,7 +124,10 @@ Nominatim service. URLs must be HTTP(S) without credentials. Update a stale
 
 - Overpass: one sequence per process, at most three attempts; 30 seconds per HTTP
   request and 35 seconds total including queue/retries. Complete raw responses
-  cached for 30 seconds, up to 32 queries. Partial responses fail.
+  cached for 30 seconds, up to 32 queries. Partial responses fail. An HTML
+  `duplicate_query` response triggers one delayed retry of the same query
+  within the existing time budget. Other non-JSON responses surface as upstream
+  errors.
 - Nominatim: one request/second per process, no automatic retries; 15 seconds total
   including queue, 10 seconds per request; cache 300 seconds/64 queries.
 - Cooldowns persist across calls, including failed/cancelled requests. Cached
@@ -134,6 +137,13 @@ Nominatim service. URLs must be HTTP(S) without credentials. Update a stale
   provider/gateway with an aggregate limit. Public services suit small interactive
   use; do not use them for autocomplete, bulk POI harvesting or as the sole
   backend of a broadly distributed application.
+
+In the full profile, `validate_coordinates` shares the configured Nominatim
+endpoint, cache, request limiter and cooldown. Set `reverse_geocode=false`
+to check coordinate ranges locally without a lookup. If a lookup fails,
+`data.location_error` carries the failure and `data.is_valid` still reports
+the local check. Discovery errors include `error_details.code`,
+`error_details.retryable`, `error_details.retry_after_seconds` and `next_steps`.
 
 ## Compatibility
 

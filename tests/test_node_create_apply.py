@@ -618,3 +618,46 @@ async def test_persisted_payload_tampering_cannot_use_cached_approved_digest(
     assert result["success"] is False
     assert "digest" in (result.get("detail", "") + result["error"]).lower()
     assert api.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["before", "post", "readback", "recovery"])
+async def test_cancelled_creation_keeps_only_the_original_claim_and_evidence(
+    workflow, monkeypatch, stage
+):
+    api, store = workflow
+    data = await preview()
+
+    async def cancel(*args, **kwargs):
+        raise asyncio.CancelledError()
+
+    with monkeypatch.context() as patch:
+        if stage == "before":
+            patch.setattr(track_tools, "_validate_proposal_versions", cancel)
+        elif stage == "post":
+            api.upload_exception = asyncio.CancelledError()
+        elif stage == "readback":
+            patch.setattr(track_tools, "_verify_created_poi", cancel)
+        else:
+            api.upload_exception = httpx.ReadTimeout("lost upload response")
+            patch.setattr(track_tools, "_reconcile_created_node", cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await apply(data)
+    reopened = ProposalStore(store.path)
+    monkeypatch.setattr(track_tools, "_PROPOSAL_STORE", reopened)
+    monkeypatch.setattr(edit_tools, "_PROPOSAL_STORE", reopened)
+    track_tools._PROPOSALS.clear()
+    stored = reopened.get(data["proposal_id"])
+    assert stored.status == ("FAILED" if stage == "before" else "RECONCILE_REQUIRED")
+    context = ConfirmationContext(data["proposal_digest"])
+    assert not (await apply(data, context))["success"]
+    assert not context.messages
+    if stage == "before":
+        assert not api.writes
+        return
+    assert stored.changeset_id == stored.receipt["changeset_id"] == 77
+    assert bool(stored.receipt["diff_results"]) == (stage == "readback")
+    writes = list(api.writes)
+    assert (await edit_tools.verify_osm_edit(data["proposal_id"]))["success"]
+    assert reopened.get(data["proposal_id"]).status == "APPLIED"
+    assert len(api.uploads) == 1 and writes == api.writes

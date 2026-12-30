@@ -54,6 +54,58 @@ async def test_overpass_cooldown_survives_failure_and_allows_cached_results():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_overpass_retries_html_duplicate_once(recovers):
+    responses = [
+        b"<html>Dispatcher_Client::request_read_and_idx::duplicate_query</html>"
+    ]
+    responses.append(b'{"elements":[]}' if recovers else responses[0])
+    requests, delays = [], []
+
+    def handler(request):
+        requests.append(request.content)
+        return httpx.Response(200, content=responses.pop(0))
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    executor = OverpassExecutor(
+        sleep=sleep,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ),
+    )
+    if recovers:
+        assert await executor.execute("original query") == {"elements": []}
+        assert await executor.execute("original query") == {"elements": []}
+    else:
+        with pytest.raises(DiscoveryError) as raised:
+            await executor.execute("original query")
+        assert raised.value.code == "duplicate_query"
+        assert raised.value.retryable
+        assert raised.value.retry_after_seconds == 26
+        assert not executor.cache
+    assert delays == [26]
+    assert len(requests) == 2 and requests[0] == requests[1]
+
+
+@pytest.mark.asyncio
+async def test_overpass_non_json_is_an_upstream_error():
+    executor = OverpassExecutor(
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, content=b"<html>Unavailable</html>")
+            )
+        ),
+    )
+    with pytest.raises(DiscoveryError) as raised:
+        await executor.execute("query")
+    assert raised.value.code == "invalid_upstream_response"
+    assert raised.value.retryable
+    assert not executor.cache
+
+
+@pytest.mark.asyncio
 async def test_nominatim_serializes_caches_and_respects_cooldown():
     now, starts = [0.0], []
 
@@ -255,3 +307,127 @@ async def test_mcp_error_has_structured_retry_information(monkeypatch):
     assert result.isError
     assert result.structuredContent["error_details"]["code"] == "rate_limited"
     assert result.structuredContent["error_details"]["retry_after_seconds"] == 120
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw", [b"not JSON", b"{}", b"[null]", b'[{"lat":"nan","lon":1}]']
+)
+async def test_bad_geocoding_payload_is_not_an_argument_error_or_cached(
+    monkeypatch, raw
+):
+    executor = NominatimExecutor(
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, content=raw)
+            )
+        )
+    )
+    monkeypatch.setattr(read_tools, "_nominatim", executor)
+    response = await read_tools.resolve_location("Town")
+    assert not response["success"]
+    assert response["error_details"]["code"] == "invalid_upstream_response"
+    assert response["error_details"]["retryable"] and response["next_steps"]
+    assert not executor.cache
+
+
+@pytest.mark.asyncio
+async def test_reverse_and_forward_share_config_rate_limit_and_cache(monkeypatch):
+    now, calls = [0.0], []
+
+    async def delay(seconds):
+        now[0] += seconds
+
+    def provider(request):
+        assert (
+            request.url.host == "places.example"
+            and "authorization" not in request.headers
+        )
+        calls.append((request.url.path, now[0]))
+        if request.url.path == "/v1/search":
+            return httpx.Response(200, json=[])
+        if request.url.params["lat"] == "3":
+            return httpx.Response(503, headers={"Retry-After": "120"})
+        return httpx.Response(
+            200, json={"display_name": "Square", "address": {"town": "Example"}}
+        )
+
+    monkeypatch.setattr(
+        read_tools.config, "osm_nominatim_url", "https://places.example/v1/"
+    )
+    executor = NominatimExecutor(
+        clock=lambda: now[0],
+        sleep=delay,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(provider)
+        ),
+    )
+    monkeypatch.setattr(read_tools, "_nominatim", executor)
+    local = await read_tools.validate_coordinates(1, 2, reverse_geocode=False)
+    assert local["data"]["is_valid"] and "location_info" not in local["data"]
+    assert not (await read_tools.validate_coordinates(99, 2))["data"]["is_valid"]
+    assert not calls
+    await read_tools.resolve_location("Example")
+    for _ in range(2):
+        result = await read_tools.validate_coordinates(1, 2)
+        assert result["data"]["location_info"]["display_name"] == "Square"
+    busy = await read_tools.validate_coordinates(3, 4)
+    assert busy["success"] and busy["data"]["is_valid"]
+    assert busy["data"]["location_error"]["error_details"]["retry_after_seconds"] == 120
+    assert (await read_tools.resolve_location("Other"))["error_details"][
+        "code"
+    ] == "rate_limited"
+    assert calls == [("/v1/search", 0), ("/v1/reverse", 1), ("/v1/reverse", 2)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("budget", "requested"), [(35, 45), (5, 15)])
+async def test_duplicate_query_honors_retry_after_across_requests(budget, requested):
+    calls = []
+
+    def provider(request):
+        calls.append(request.content)
+        return httpx.Response(
+            200, content=b"::duplicate_query", headers={"Retry-After": str(requested)}
+        )
+
+    executor = OverpassExecutor(
+        total_timeout=budget,
+        clock=lambda: 0.0,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(provider)
+        ),
+    )
+    with pytest.raises(DiscoveryError) as error:
+        await executor.execute("first")
+    assert error.value.code == "duplicate_query"
+    assert error.value.retry_after_seconds == max(26, requested)
+    with pytest.raises(DiscoveryError) as error:
+        await executor.execute("next")
+    assert (
+        error.value.code == "rate_limited"
+        and error.value.retry_after_seconds == requested
+    )
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_overpass_does_not_sleep_past_deadline_or_cache_broken_elements():
+    responses = [
+        httpx.Response(200, json={"elements": [None]}),
+        httpx.Response(429, headers={"Retry-After": "10"}),
+    ]
+    no_sleep = AsyncMock()
+    executor = OverpassExecutor(
+        total_timeout=2,
+        sleep=no_sleep,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: responses.pop(0))
+        ),
+    )
+    for expected in ("invalid_upstream_response", "rate_limited"):
+        with pytest.raises(DiscoveryError) as error:
+            await executor.execute("test")
+        assert error.value.code == expected
+    no_sleep.assert_not_awaited()
+    assert not executor.cache
