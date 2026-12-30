@@ -33,8 +33,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   form identifies it and its source and comment must match the proposal.
   Omit the ID to create a dedicated changeset.
 - The live development integration script now requires `--allow-dev-writes`.
-  It uses one changeset and attempts to close it on failure. Installation
-  instructions use offline checks.
+  It uses one changeset and attempts to close it on failure. The synthetic
+  package test runs without contacting OSM. In the full profile, `doctor`
+  can read account details and permissions from OSM. It never uploads edits.
 
 ### Fixed
 
@@ -60,6 +61,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   endpoints and reporting unmatched spans in the original selection.
 - Preserve existing directory permissions when opening the proposal database
   and remove the dependency on a POSIX user ID.
+- Include the scripts needed by the bundled tests in the source distribution.
+  CI and the release workflow run the tests from the unpacked archive.
 
 ### Upgrade
 

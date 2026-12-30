@@ -124,14 +124,16 @@ a failed or cancelled authorization and 2 for invalid arguments.
 Run `uvx osm-edit-mcp doctor` with the same environment as the server.
 Use `doctor --strict` to return 1 for invalid search provider URLs or, in
 the full profile, an unverified OAuth write identity. Configuration errors
-such as an unknown profile exit with code 2. The diagnostic checks provider
-URL configuration only. Test a representative search through the active host
-to confirm connectivity.
+such as an unknown profile exit with code 2. For public search providers,
+the diagnostic checks URL configuration only. Test a representative search
+through the active host to confirm connectivity. Neither mode uploads edits.
 
 - Discovery skips both OAuth and local Valhalla.
 - Road inspection skips OAuth. Local Valhalla is optional for map matching.
 - The full profile reports OAuth state and expiry, the API target and local
-  Valhalla status. Call `get_edit_capabilities` through the active MCP
+  Valhalla status. With a valid token it requests account details and
+  permissions from OSM even without `--strict`.
+  Call `get_edit_capabilities` through the active MCP
   connection for `production_confirmation.host_form_supported`. This field
   is null in a standalone terminal because the host is absent.
 

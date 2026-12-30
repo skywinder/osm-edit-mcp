@@ -96,9 +96,12 @@ include = [
     "/oauth_auth.py",
     "/lhm.plugin.json",
     "/pyproject.toml",
-    "/scripts/security_audit.py",
+    "/scripts/check_lobehub_manifest.py",
     "/scripts/check_mcp_connection.py",
+    "/scripts/check_release_artifacts.py",
+    "/scripts/security_audit.py",
     "/src",
+    "/test_comprehensive.py",
     "/tests",
     "/web_server.py",
 ]

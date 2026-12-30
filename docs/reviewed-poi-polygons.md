@@ -105,8 +105,14 @@ The replacement requires deletion, so the source ID is absent from
 not change what was uploaded. Check the current map separately.
 GeoJSON export preserves a closed `leisure=pitch` as an area unless the way
 explicitly has `area=no`.
-An ambiguous upload or failed readback becomes `RECONCILE_REQUIRED`.
-Recovery needs an exact changeset download plus readback of all elements and
-any deletion; empty or incomplete evidence never permits another upload.
-`verify_osm_edit` repeats read-only verification/recovery, and repeated apply
-returns the stored receipt without another upload.
+
+If the upload or readback remains uncertain, call `verify_osm_edit` with
+the original proposal ID, API and account. When the saved upload response
+maps the proposed IDs to OSM IDs, the server can verify the historical
+versions directly, including any source deletion. If the mapping is missing
+or does not establish the result, the server can download the dedicated
+changeset and check its operations against the same historical versions.
+
+If the evidence is incomplete, inspect the changeset and repeat the
+read-only verification later. Never repeat the upload. After verification
+succeeds, repeated apply returns the stored receipt.

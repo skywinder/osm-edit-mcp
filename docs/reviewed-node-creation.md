@@ -145,14 +145,15 @@ and user approval. Even an unrelated map change currently invalidates the
 snapshot conservatively. A duplicate decision never authorizes bypassing a
 search failure.
 
-Repeated apply returns the receipt without another upload. Once upload starts,
-a timeout or ambiguous response triggers changeset download and node readback.
-Only one exact create-node operation with matching content resolves the result.
-Otherwise durable state stays `RECONCILE_REQUIRED`; empty or unavailable
-evidence never authorizes a retry. `verify_osm_edit` can later repeat read-only
-recovery, even after preview TTL, and persist a verified receipt. Keep the old
-proposal until recovery completes; do not rebuild it to repeat an uncertain
-upload.
+After a timeout or ambiguous response, call `verify_osm_edit` on the original
+proposal. It can verify the saved ID mapping against the historical node
+version. When that evidence is unavailable or inconclusive, the server can
+download the dedicated changeset and check the node history. Only one exact
+create-node operation with matching content resolves the result.
+
+Keep the proposal until recovery completes. You can repeat read-only
+verification even after preview expiry. Incomplete evidence never authorizes
+another upload. After verification succeeds, repeated apply returns the receipt.
 
 Unit tests use isolated state and mocked HTTP. Live acceptance must use the
 official development API with separate authorization and genuine host approval.
