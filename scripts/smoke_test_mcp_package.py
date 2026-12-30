@@ -60,7 +60,7 @@ EXPECTED_TOOLS = {
     "get_edit_capabilities",
     "inspect_map_context",
     "list_edit_proposals",
-                    "get_edit_proposal",
+    "get_edit_proposal",
     "verify_osm_edit",
 }
 EXPECTED_RESOURCE_TEMPLATES = {
@@ -79,7 +79,7 @@ ROAD_INSPECTION_TEMPLATES = {
     "ui://osm-edit/track-selection/{selection_id}",
     "ui://osm-edit/track-comparison/{comparison_id}",
 }
-EXPECTED_PROMPTS = {"review_gpx_road_edit"}
+EXPECTED_PROMPTS = {"review_gpx_road_edit", "review_poi_edit", "review_bus_route"}
 SYNTHETIC_GPX = """<?xml version="1.0"?>
 <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
   <trk><name>Release smoke survey</name><trkseg>
@@ -152,6 +152,34 @@ async def smoke_test(command: str, *, live_osm_read: bool = False) -> None:
                         "edit_goal": "Review one surveyed road segment",
                     },
                 )
+                for name, args in (
+                    (
+                        "review_poi_edit",
+                        {"location": "Town square", "edit_goal": "Check a shop"},
+                    ),
+                    (
+                        "review_bus_route",
+                        {"route": "1", "direction": "Market to station"},
+                    ),
+                ):
+                    review = await session.get_prompt(
+                        name, arguments={**args, "evidence": "survey"}
+                    )
+                    text = getattr(review.messages[0].content, "text", "")
+                    if (
+                        "STOP after preview" not in text
+                        or "Do not call apply_osm_edit" not in text
+                    ):
+                        raise SystemExit(
+                            f"{name} is missing the no-apply stop condition"
+                        )
+                missing = await session.call_tool(
+                    "get_edit_proposal", {"proposal_id": "missing"}
+                )
+                if not missing.isError or not missing.structuredContent:
+                    raise SystemExit(
+                        "unknown proposal did not return a structured MCP error"
+                    )
                 analysis_result = await session.call_tool(
                     "analyze_gpx_track", {"gpx_xml": SYNTHETIC_GPX}
                 )
@@ -250,6 +278,23 @@ async def smoke_test(command: str, *, live_osm_read: bool = False) -> None:
                 f"{initialized.serverInfo.version!r} != {package_version!r}"
             )
 
+        discovery_params = StdioServerParameters(
+            command=command,
+            args=[],
+            env={**child_env, "OSM_TOOL_PROFILE": "discovery"},
+        )
+        async with stdio_client(discovery_params) as streams:
+            async with ClientSession(*streams) as session:
+                await session.initialize()
+                if (
+                    {t.name for t in (await session.list_tools()).tools}
+                    != {"resolve_location", "search_nearby_places", "get_place_details"}
+                    or (await session.list_prompts()).prompts
+                    or (await session.list_resources()).resources
+                    or (await session.list_resource_templates()).resourceTemplates
+                ):
+                    raise SystemExit("unexpected discovery profile capabilities")
+
         inspection_params = StdioServerParameters(
             command=command,
             args=[],
@@ -281,7 +326,7 @@ async def smoke_test(command: str, *, live_osm_read: bool = False) -> None:
             "installed MCP package verified: "
             f"version={package_version}, protocol={initialized.protocolVersion}, "
             f"tools={len(tool_names)}, templates={len(template_uris)}, "
-            f"prompts={len(prompt_names)}, synthetic_gpx_preview=ok, road_inspection=ok"
+            f"prompts={len(prompt_names)}, synthetic_gpx_preview=ok, discovery=ok, road_inspection=ok"
             + (", live_osm_read=ok" if live_osm_read else "")
         )
 

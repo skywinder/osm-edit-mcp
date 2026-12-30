@@ -37,7 +37,7 @@ from .natural_language import (
 )
 from .node_tools import preview_node_create, review_node_create_duplicates
 from .polygon_tools import preview_poi_polygon_create, review_poi_polygon_duplicates
-from .prompts import review_gpx_road_edit
+from .prompts import review_bus_route, review_gpx_road_edit, review_poi_edit
 from .read_tools import (
     check_authentication,
     export_osm_data,
@@ -215,7 +215,9 @@ __all__ = [
     "review_poi_polygon_duplicates",
     "review_node_create_duplicates",
     "preview_track_road_edit",
+    "review_bus_route",
     "review_gpx_road_edit",
+    "review_poi_edit",
     "search_nearby_places",
     "search_osm_elements",
     "setup_logging",

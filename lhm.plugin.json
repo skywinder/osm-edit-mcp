@@ -20,6 +20,44 @@
           "required": true
         }
       ]
+    },
+    {
+      "name": "review_poi_edit",
+      "title": "Review a point of interest",
+      "description": "Inspect nearby objects and preview a POI or node tag change without uploading.",
+      "arguments": [
+        {
+          "name": "location",
+          "required": true
+        },
+        {
+          "name": "edit_goal",
+          "required": true
+        },
+        {
+          "name": "evidence",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "review_bus_route",
+      "title": "Review a directional bus route",
+      "description": "Check ordered roads, stops and source for one bus direction without preparing an upload.",
+      "arguments": [
+        {
+          "name": "route",
+          "required": true
+        },
+        {
+          "name": "direction",
+          "required": true
+        },
+        {
+          "name": "evidence",
+          "required": true
+        }
+      ]
     }
   ],
   "resources": [

@@ -260,6 +260,7 @@ async def get_server_info() -> Dict[str, Any]:
                 "api_base_url": config.current_api_base_url,
                 "api_mode": config.api_environment.title(),
                 "authentication_status": auth_status,
+                "prompts": [prompt.name for prompt in await mcp.list_prompts()],
                 "available_safe_edit_operations": [
                     "get_edit_capabilities",
                     "inspect_map_context",
@@ -292,7 +293,7 @@ async def get_server_info() -> Dict[str, Any]:
                 "raw_write_tools_registered": config.direct_write_tools_enabled,
                 "production_confirmation": ("MCP elicitation bound to proposal digest"),
                 "description": (
-                    "OSM read operations and proposal-based GPX road editing via MCP"
+                    "OSM discovery and reviewed POI, road and bus route edits via MCP"
                 ),
             },
             "message": "Server information retrieved successfully",

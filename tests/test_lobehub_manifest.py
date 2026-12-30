@@ -70,4 +70,4 @@ async def test_lobehub_capabilities_match_the_server() -> None:
     }
     assert len(manifest_tools) == 48
     assert len(manifest_resources) == 5
-    assert len(manifest_prompts) == 1
+    assert len(manifest_prompts) == 3
