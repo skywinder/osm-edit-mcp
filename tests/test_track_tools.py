@@ -1585,3 +1585,52 @@ async def test_blocked_road_has_no_confirmation_prompt(legacy):
     assert not result["success"]
     assert result["blocking_issues"] == ["unresolved crossing"]
     assert not context.message
+
+
+@pytest.mark.asyncio
+async def test_crash_during_readback_recovers_saved_diff_without_another_upload(
+    road_upload, monkeypatch
+):
+    proposal, client = road_upload
+
+    class SimulatedExit(BaseException):
+        """Exit the request without executing its exception recovery handlers."""
+
+    async def exit_before_readback(*args):
+        raise SimulatedExit
+
+    monkeypatch.setattr(track_tools, "verify_versioned_upload", exit_before_readback)
+    with pytest.raises(SimulatedExit):
+        await track_tools.apply_osm_edit(
+            proposal.proposal_id, proposal.digest, AcceptingContext(proposal.digest)
+        )
+
+    reopened = ProposalStore(track_tools._PROPOSAL_STORE.path)
+    pending = reopened.get(proposal.proposal_id)
+    assert pending.status == "APPLYING"
+    assert pending.receipt["diff_results"][-1]["new_id"] == 201
+    assert pending.receipt["verification"] is None
+    monkeypatch.setattr(edit_tools, "_PROPOSAL_STORE", reopened)
+    monkeypatch.setattr(edit_tools, "get_authenticated_client", lambda: client)
+    monkeypatch.setattr(
+        edit_tools, "verify_write_identity", track_tools.verify_write_identity
+    )
+    recovered = await edit_tools.verify_osm_edit(proposal.proposal_id)
+    assert recovered["success"] and recovered["status"] == "APPLIED"
+    assert (
+        reopened.get(proposal.proposal_id).receipt["verification"]["status"]
+        == "verified"
+    )
+    assert len(client.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_verification_without_acknowledgement_preserves_active_claim(road_upload):
+    proposal, client = road_upload
+    store = track_tools._PROPOSAL_STORE
+    store.claim(proposal.proposal_id, proposal.digest, proposal.api_target, 123)
+    store.set_changeset_id(proposal.proposal_id, 77)
+    result = await edit_tools.verify_osm_edit(proposal.proposal_id)
+    assert not result["success"] and "Do not repeat" in result["next_steps"][0]
+    assert store.get(proposal.proposal_id).status == "APPLYING"
+    assert not client.posts

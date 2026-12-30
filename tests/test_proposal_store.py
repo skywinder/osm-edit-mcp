@@ -480,9 +480,34 @@ def test_database_rejects_symlink_before_chmod(tmp_path):
     target = tmp_path / "existing"
     target.write_text("not a database")
     link = tmp_path / "link"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating symlinks requires Windows developer mode or privilege")
     before = target.stat().st_mode
     with pytest.raises(ProposalStoreError, match="symlink"):
         ProposalStore(link).list()
     assert target.stat().st_mode == before
     assert target.read_text() == "not a database"
+
+
+def test_upload_evidence_is_write_once_for_the_current_claim(tmp_path):
+    store = ProposalStore(tmp_path / "proposal.db")
+    proposal = store.create("p", _payload(), "dev", 7, 60)
+    pending = {"changeset_id": 123, "diff_results": [{"new_id": 11}]}
+    store.claim("p", proposal.digest, "dev", 7)
+    store.set_changeset_id("p", 123)
+    for digest, changeset in [("wrong", 123), (proposal.digest, 124)]:
+        with pytest.raises(ProposalStoreError):
+            store.save_upload_evidence("p", digest, {"changeset_id": changeset})
+    store.save_upload_evidence("p", proposal.digest, pending)
+    with pytest.raises(ProposalStoreError):
+        store.save_upload_evidence("p", proposal.digest, pending)
+    assert store.get("p").receipt == pending
+    final = {**pending, "verification": {"status": "verified"}}
+    store.finish("p", "APPLIED", receipt=final)
+    with pytest.raises(ProposalStoreError):
+        store.save_upload_evidence("p", proposal.digest, pending)
+    assert store.get("p").receipt == final

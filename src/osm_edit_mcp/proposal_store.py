@@ -536,6 +536,28 @@ class ProposalStore:
                 (changeset_id, time.time(), proposal_id),
             )
 
+    def save_upload_evidence(
+        self, proposal_id: str, digest: str, receipt: Dict[str, Any]
+    ) -> None:
+        """Checkpoint a successful POST before readback, without completing the claim."""
+        with self._connection() as connection:
+            saved = connection.execute(
+                """
+                UPDATE proposals SET receipt_json=?, updated_at=?
+                WHERE proposal_id=? AND digest=? AND changeset_id=?
+                    AND status='APPLYING' AND receipt_json IS NULL
+                """,
+                (
+                    json.dumps(receipt, ensure_ascii=False),
+                    time.time(),
+                    proposal_id,
+                    digest,
+                    receipt["changeset_id"],
+                ),
+            )
+            if saved.rowcount != 1:
+                raise ProposalStoreError("The upload claim or its evidence changed")
+
     def finish(
         self,
         proposal_id: str,

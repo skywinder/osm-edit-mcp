@@ -3171,6 +3171,10 @@ async def _apply_osm_edit_internal(
                 )
             upload_confirmed = True
             diff_results = _parse_diff_result(response.text)
+            # The host can terminate the server during any subsequent await.
+            _PROPOSAL_STORE.save_upload_evidence(
+                proposal_id, proposal_digest, upload_evidence()
+            )
             if payload.get("action") in POI_CREATE_ACTIONS:
                 verification = await _verify_created_poi(
                     client, diff_results, payload, int(active_changeset_id)

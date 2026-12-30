@@ -50,7 +50,7 @@ def _next_step(proposal: StoredProposal) -> str:
     if proposal.status == "RECONCILE_REQUIRED":
         return "Do not upload again. Run verify_osm_edit and inspect the original changeset."
     if proposal.status == "APPLYING":
-        return "An upload may be in progress. Wait and check its status. Do not upload again."
+        return "Wait for the uploader. If interrupted, run verify_osm_edit. Do not upload again."
     if proposal.status == "APPLIED":
         return "Use verify_osm_edit to check the saved receipt. Do not upload again."
     if proposal.status not in ACTIVE:

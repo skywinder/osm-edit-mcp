@@ -493,8 +493,20 @@ async def verify_osm_edit(proposal_id: str) -> Dict[str, Any]:
                 "verification": verification,
             },
         }
-    if proposal.status == "RECONCILE_REQUIRED":
+    if proposal.status == "RECONCILE_REQUIRED" or (
+        proposal.status == "APPLYING" and proposal.receipt
+    ):
         return await _reconcile_versioned_upload(proposal)
+    if proposal.status == "APPLYING":
+        return {
+            "success": False,
+            "status": proposal.status,
+            "error": "Upload in progress or interrupted before a receipt was saved",
+            "data": _changeset_info(proposal),
+            "next_steps": [
+                "Wait for the uploader. If interrupted, inspect the original changeset. Do not repeat the upload."
+            ],
+        }
     if proposal.status != "APPLIED" or not proposal.receipt:
         return {
             "success": False,
@@ -577,6 +589,7 @@ async def _reconcile_versioned_upload(proposal: StoredProposal) -> Dict[str, Any
                     "evidence": "versioned readback",
                 },
             },
+            allow_applying=proposal.status == "APPLYING",
         )
     except Exception as exc:
         return {**failure, "error": describe_exception(exc)}
