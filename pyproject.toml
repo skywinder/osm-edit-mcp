@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "osm-edit-mcp"
-version = "0.8.1"
-description = "Review-first MCP server for safe OpenStreetMap POI nodes and polygons, duplicate review, node tag edits and GPX road edits"
+version = "0.9.0"
+description = "Find OpenStreetMap places, compare GPX surveys and review POI, road and bus route edits through MCP"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
