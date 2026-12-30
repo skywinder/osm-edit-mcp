@@ -13,6 +13,22 @@ from .discovery_errors import DiscoveryError, retry_after
 from .http_client import get_public_client
 
 
+def _valid_element(item: Any) -> bool:
+    """Validate common fields before an invalid result can be shared or cached."""
+    if (
+        not isinstance(item, dict)
+        or item.get("type") not in ("node", "way", "relation")
+        or type(item.get("id")) is not int
+        or item["id"] <= 0
+        or ("center" in item and not isinstance(item["center"], dict))
+    ):
+        return False
+    tags = item.get("tags", {})
+    return isinstance(tags, dict) and all(
+        isinstance(key, str) and isinstance(value, str) for key, value in tags.items()
+    )
+
+
 class OverpassExecutor:
     """Serialize requests, retry at most twice, cache only complete responses."""
 
@@ -143,7 +159,8 @@ class OverpassExecutor:
                         not isinstance(data, dict)
                         or data.get("remark")
                         or not isinstance(data.get("elements"), list)
-                        or any(not isinstance(item, dict) for item in data["elements"])
+                        or not isinstance(data.get("osm3s", {}), dict)
+                        or not all(_valid_element(item) for item in data["elements"])
                     ):
                         raise DiscoveryError(
                             "Overpass returned an incomplete or invalid result; "

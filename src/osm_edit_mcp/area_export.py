@@ -134,7 +134,11 @@ def export_geojson(
         coordinates = [points[node_id] for node_id in ids]
         tags = element.get("tags", {})
         is_area = tags.get("area") == "yes" or (
-            tags.get("area") != "no" and tags.get("building") not in (None, "no")
+            tags.get("area") != "no"
+            and (
+                tags.get("building") not in (None, "no")
+                or tags.get("leisure") == "pitch"
+            )
         )
         if is_area and len(set(ids)) >= 3 and ids[0] == ids[-1]:
             if _signed_area(coordinates) < 0:
