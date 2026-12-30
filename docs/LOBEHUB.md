@@ -55,12 +55,23 @@ After the version in `pyproject.toml` is live on PyPI, run:
 uv run --locked --extra dev python scripts/check_lobehub_manifest.py
 ```
 
-Requires `uvx`, Node.js 22+, and `npx`; package download needs network access.
-This starts the exact released package and runs
-`@lobehub/market-cli@0.0.41 plugin init` in a temporary directory. It compares
-the complete tools, resources, and prompts against checked-in `lhm.plugin.json`,
-including argument schemas and safety annotations. It never calls tools, logs
-in, claims, publishes, updates the marketplace, or overwrites the owner manifest.
+Requires `uvx`, Node.js 22+, and `npx`. Package download needs network access.
+The checker starts the exact released package twice in a temporary directory.
+
+1. The Python MCP client compares the complete tools, resources, templates
+   and prompts against the checked-in `lhm.plugin.json`, including exact
+   integer bounds, argument schemas and safety annotations.
+2. The checker runs `@lobehub/market-cli@0.0.41 plugin init` and compares
+   the result with the same declaration serialized by Node.js.
+
+The second comparison accounts for JavaScript rounding the 64-bit ID limit
+`9223372036854775807` to `9223372036854776000` in JSON. A change to the actual
+limit still fails the first comparison, even if both numbers round identically.
+Use the checker from `main` for 0.9.0. The script bundled in that release
+can report a mismatch for this rounding alone.
+
+Neither check calls tools, logs in, claims, publishes, updates the marketplace,
+or overwrites the owner manifest.
 
 This is deliberately a **post-publication release check**, not a comparison
 against the local source server. Publish the exact declared package version
