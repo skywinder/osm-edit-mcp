@@ -38,7 +38,14 @@ from .http_client import (
 )
 from .overpass import overpass
 from .place_features import ATTRIBUTION
-from .proposal_review import POI_CREATE_ACTIONS, requires_host_confirmation, review_intro, review_page, node_tag_diff
+from .proposal_review import (
+    POI_CREATE_ACTIONS,
+    conditional_deletions,
+    node_tag_diff,
+    requires_host_confirmation,
+    review_intro,
+    review_page,
+)
 from .proposal_store import (
     TRANSIT_ACTIONS,
     ProposalStore,
@@ -947,9 +954,7 @@ def _proposal_result(
             "endpoint_way_connections": payload.get("endpoint_way_connections", []),
             "dangling_endpoints": payload.get("dangling_endpoints", []),
             "preserved_nodes": payload.get("preserved_nodes", []),
-            "conditional_deletions": [
-                node["id"] for node in payload.get("delete_nodes", [])
-            ],
+            "conditional_deletions": conditional_deletions(payload),
             "warnings": payload["warnings"],
             "blocking_issues": payload["blocking_issues"],
             "current_geojson": current_geojson,
@@ -2774,7 +2779,7 @@ def _build_osm_change(payload: Dict[str, Any], changeset_id: int) -> str:
         delete = ET.SubElement(
             root,
             "delete",
-            {} if payload.get("action") == "polygon_create" else {"if-unused": "true"},
+            {"if-unused": "true"} if conditional_deletions(payload) else {},
         )
         for node in payload["delete_nodes"]:
             ET.SubElement(
@@ -2944,8 +2949,10 @@ async def _validate_proposal_versions(client: Any, payload: Dict[str, Any]) -> N
 
 
 async def _validate_supplied_changeset(
-    client: Any, changeset_id: int, osm_uid: int
+    client: Any, changeset_id: int, osm_uid: int, payload: Dict[str, Any]
 ) -> None:
+    if type(changeset_id) is not int or changeset_id <= 0:
+        raise ValueError("Provide a positive changeset ID")
     response = await client.get(
         f"{config.current_api_base_url}/changeset/{changeset_id}"
     )
@@ -2954,9 +2961,10 @@ async def _validate_supplied_changeset(
             f"Supplied changeset {changeset_id} is not accessible or does not exist"
         )
     root = parse_xml(response.text)
-    element = root.find(".//changeset")
-    if element is None:
-        raise ValueError("OSM changeset response did not contain a changeset")
+    matches = root.findall("./changeset")
+    if len(matches) != 1 or matches[0].get("id") != str(changeset_id):
+        raise ValueError("OSM did not return the requested changeset")
+    element = matches[0]
     if element.get("open") != "true":
         raise ValueError(f"Supplied changeset {changeset_id} is closed")
     owner = element.get("uid") or element.get("user_id")
@@ -2964,6 +2972,12 @@ async def _validate_supplied_changeset(
         raise ValueError(
             f"Supplied changeset {changeset_id} belongs to a different OSM account"
         )
+    for key in ("source", "comment"):
+        values = [tag.get("v") for tag in element.findall("tag") if tag.get("k") == key]
+        if values != [payload[f"changeset_{key}"]]:
+            raise ValueError(
+                f"Changeset {changeset_id} {key} must match the reviewed proposal"
+            )
 
 
 async def _create_owned_changeset(client: Any, payload: Dict[str, Any]) -> int:
@@ -3173,7 +3187,7 @@ async def _apply_osm_edit_internal(
             await _validate_proposal_versions(client, payload)
             if active_changeset_id is not None:
                 await _validate_supplied_changeset(
-                    client, int(active_changeset_id), osm_uid
+                    client, active_changeset_id, osm_uid, payload
                 )
             if active_changeset_id is None:
                 active_changeset_id = await _create_owned_changeset(client, payload)
@@ -3451,7 +3465,9 @@ def _node_create_receipt(
     }
 
 
-def _approval_blocker(proposal: Proposal) -> Optional[Dict[str, Any]]:
+async def _approval_blocker(
+    proposal: Proposal, changeset_id: Optional[int]
+) -> Optional[Dict[str, Any]]:
     if proposal.api_target != config.current_api_base_url:
         return _failure(
             "Proposal belongs to a different API target", "Use the original server"
@@ -3482,11 +3498,37 @@ def _approval_blocker(proposal: Proposal) -> Optional[Dict[str, Any]]:
             "Resolve the blocking issues and review the revised proposal first",
             blocking_issues=issues,
         )
+    if changeset_id is not None and proposal.status != "APPLIED":
+        if proposal.payload.get("action") not in {
+            "create",
+            "update",
+            "node_tag_update",
+        }:
+            return _failure(
+                "Dedicated changeset required", "Omit changeset_id for this edit"
+            )
+        # Refuse incompatible metadata before prompting. Recheck inside the
+        # upload claim because an open changeset can change during confirmation.
+        try:
+            if not proposal.osm_uid:
+                raise ValueError("A verified proposal owner is required")
+            async with get_authenticated_client() as client:
+                await _validate_supplied_changeset(
+                    client, changeset_id, proposal.osm_uid, proposal.payload
+                )
+        except Exception as exc:
+            return _failure(
+                "Existing changeset unavailable or incompatible",
+                "Choose a matching open changeset or omit changeset_id to create one.",
+                detail=describe_exception(exc),
+            )
     return None
 
 
 async def _request_host_confirmation(
-    proposal: Proposal | StoredProposal, context: Context
+    proposal: Proposal | StoredProposal,
+    context: Context,
+    changeset_id: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
     """Request the single final host confirmation bound to one exact proposal."""
     try:
@@ -3504,8 +3546,15 @@ async def _request_host_confirmation(
         f"API: {proposal.api_target}",
         f"OSM UID: {proposal.osm_uid}",
         f"Proposal SHA-256: {proposal.digest}",
-        "Source: "
+        (
+            f"Existing changeset: {changeset_id} (source and comment must match)"
+            if changeset_id is not None
+            else "Changeset: create a new one"
+        ),
+        "Proposal source: "
         + json.dumps(proposal.payload.get("changeset_source"), ensure_ascii=False),
+        "Proposal comment: "
+        + json.dumps(proposal.payload.get("changeset_comment"), ensure_ascii=False),
     ]
     for field, value in summary.items():
         label = field.replace("_", " ").capitalize()
@@ -3564,6 +3613,8 @@ async def apply_osm_edit(
     confirmation. The tool itself asks the MCP host for the single final approval
     before upload unless the development server explicitly disables the form
     for road or node tag changes. POI, transit and production require it.
+    Only road and node tag edits can reuse an open changeset owned by the
+    reviewed account with exactly the same source and comment.
     """
     proposal = _get_proposal(proposal_id)
     if proposal is None:
@@ -3589,7 +3640,7 @@ async def apply_osm_edit(
         return _failure(
             "Dedicated changeset required", "Omit changeset_id for POI creation"
         )
-    rejection = _approval_blocker(proposal)
+    rejection = await _approval_blocker(proposal, changeset_id)
     if rejection:
         return rejection
     if proposal.status == "APPLIED":
@@ -3597,7 +3648,9 @@ async def apply_osm_edit(
             proposal_id, proposal_digest, changeset_id
         )
     if requires_host_confirmation(proposal.payload.get("action", "")):
-        confirmation_failure = await _request_host_confirmation(proposal, context)
+        confirmation_failure = await _request_host_confirmation(
+            proposal, context, changeset_id
+        )
         if confirmation_failure is not None:
             return confirmation_failure
     return await _apply_osm_edit_internal(proposal_id, proposal_digest, changeset_id)
@@ -3637,11 +3690,13 @@ async def apply_track_road_edit(
             "Proposal digest mismatch",
             "The exact reviewed digest is required",
         )
-    rejection = _approval_blocker(proposal)
+    rejection = await _approval_blocker(proposal, changeset_id)
     if rejection:
         return rejection
     if proposal.status != "APPLIED":
-        confirmation_failure = await _request_host_confirmation(proposal, context)
+        confirmation_failure = await _request_host_confirmation(
+            proposal, context, changeset_id
+        )
         if confirmation_failure is not None:
             return confirmation_failure
     return await _apply_osm_edit_internal(proposal_id, proposal_digest, changeset_id)

@@ -2497,7 +2497,7 @@
     },
     {
       "name": "apply_osm_edit",
-      "description": "Apply a reviewed proposal with one final digest-bound confirmation.\n\n    When the user explicitly asks to publish or apply the exact reviewed\n    proposal, call this tool immediately instead of asking another conversational\n    confirmation. The tool itself asks the MCP host for the single final approval\n    before upload unless the development server explicitly disables the form\n    for road or node tag changes. POI, transit and production require it.\n    ",
+      "description": "Apply a reviewed proposal with one final digest-bound confirmation.\n\n    When the user explicitly asks to publish or apply the exact reviewed\n    proposal, call this tool immediately instead of asking another conversational\n    confirmation. The tool itself asks the MCP host for the single final approval\n    before upload unless the development server explicitly disables the form\n    for road or node tag changes. POI, transit and production require it.\n    Only road and node tag edits can reuse an open changeset owned by the\n    reviewed account with exactly the same source and comment.\n    ",
       "inputSchema": {
         "properties": {
           "proposal_id": {

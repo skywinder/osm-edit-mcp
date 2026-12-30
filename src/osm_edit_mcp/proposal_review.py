@@ -21,6 +21,13 @@ OPERATION_KEYS = (
 ACTIVE = {"PREVIEWED", "AWAITING_APPROVAL"}
 
 
+def conditional_deletions(payload: Record) -> list[int]:
+    """Replacing a point with an area requires deletion in the same upload."""
+    if payload.get("action") == "polygon_create":
+        return []
+    return [node["id"] for node in payload.get("delete_nodes", [])]
+
+
 def requires_host_confirmation(action: str) -> bool:
     return (
         config.osm_require_host_confirmation
@@ -133,6 +140,7 @@ def review_details(proposal: StoredProposal) -> Record:
         **overview(proposal),
         **{key: payload[key] for key in fields if key in payload},
         "operations": {key: payload[key] for key in OPERATION_KEYS if key in payload},
+        "conditional_deletions": conditional_deletions(payload),
         "tag_diff": node_tag_diff(payload),
         "confirmation_required": requires_host_confirmation(payload["action"]),
     }
@@ -205,14 +213,19 @@ def review_intro(proposal: StoredProposal) -> str:
         for key, items in data["operations"].items():
             if items:
                 kind = key.split("_")[1].removesuffix("s")
-                counts.append(
-                    f'{labels[key]} {len(items)} {kind}{"s" if len(items) != 1 else ""}'
-                )
+                operation = f'{labels[key]} {len(items)} {kind}{"s" if len(items) != 1 else ""}'
+                if key == "delete_nodes":
+                    operation += (
+                        " only if unused"
+                        if data["conditional_deletions"]
+                        else " (required for replacement)"
+                    )
+                counts.append(operation)
         if counts:
             parts.append("<p><strong>" + " · ".join(counts) + "</strong></p>")
     fields = [
-        ("Source", data.get("changeset_source")),
-        ("Comment", data.get("changeset_comment")),
+        ("Proposal source", data.get("changeset_source")),
+        ("Proposal comment", data.get("changeset_comment")),
         ("API target", proposal.api_target),
         ("OSM user ID", proposal.osm_uid),
         ("Proposal ID", proposal.proposal_id),

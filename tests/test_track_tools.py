@@ -776,6 +776,14 @@ async def test_update_preview_splices_contiguous_way_chain(monkeypatch):
     assert proposal["modify_ways"][0]["tags"]["name"] == "Old Road"
     assert 3 in proposal["preserved_nodes"]
     assert {node["id"] for node in proposal["delete_nodes"]} == {2, 4}
+    assert result["data"]["conditional_deletions"] == [2, 4]
+    proposal_id = result["data"]["proposal_id"]
+    reopened = await edit_tools.get_edit_proposal(proposal_id)
+    assert reopened["data"]["conditional_deletions"] == [2, 4]
+    html = track_tools.proposal_preview_resource(proposal_id)
+    assert "Delete 2 nodes only if unused" in html
+    change = ET.fromstring(track_tools._build_osm_change(proposal, 77))
+    assert change.find("delete").get("if-unused") == "true"
 
 
 @pytest.mark.asyncio
@@ -903,6 +911,7 @@ async def test_compatibility_apply_always_uses_host_elicitation(monkeypatch):
 
     assert result["success"] is True
     assert proposal.digest in context.message
+    assert "Changeset: create a new one" in context.message
 
 
 @pytest.mark.asyncio
@@ -1755,3 +1764,81 @@ def test_road_geometry_preserves_closed_loops_and_checks_inserted_nodes():
     assert not track_tools.road_geometry_issues(payload, existing)
     existing[12]["lon"] = 50.00010004
     assert "zero-length" in track_tools.road_geometry_issues(payload, existing)[0]
+
+
+def supplied_changeset(
+    source="survey", comment="Add road", uid=123, ref=77, state="true", extra=""
+):
+    return FakeResponse(
+        text=f'<osm><changeset id="{ref}" uid="{uid}" open="{state}">'
+        f'<tag k="source" v="{source}"/><tag k="comment" v="{comment}"/>'
+        f"{extra}</changeset></osm>"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("development_alias", [True, False])
+async def test_confirm_existing_changeset_and_recheck_before_upload(
+    road_upload, development_alias
+):
+    proposal, client = road_upload
+    client.get_responses["/changeset/77"] = supplied_changeset()
+    context = AcceptingContext(proposal.digest)
+    if development_alias:
+        result = await track_tools.apply_track_road_edit(
+            proposal.proposal_id, proposal.digest, True, context, changeset_id=77
+        )
+    else:
+        result = await track_tools.apply_osm_edit(
+            proposal.proposal_id, proposal.digest, context, changeset_id=77
+        )
+    assert result["success"], result
+    assert "Existing changeset: 77" in context.message
+    assert 'Proposal source: "survey"' in context.message
+    assert 'Proposal comment: "Add road"' in context.message
+    assert sum(url.endswith("/changeset/77") for url in client.gets) == 2
+    assert len(client.posts) == 1 and not client.puts
+    assert not result["data"]["changeset_closed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"source": "unreviewed source"},
+        {"comment": "other work"},
+        {"uid": 456},
+        {"ref": 78},
+        {"state": "false"},
+        {"extra": '<tag k="source" v="survey"/>'},
+    ],
+)
+async def test_incompatible_changeset_leaves_preview_unclaimed(road_upload, changed):
+    proposal, client = road_upload
+    client.get_responses["/changeset/77"] = supplied_changeset(**changed)
+    context = AcceptingContext(proposal.digest)
+    result = await track_tools.apply_osm_edit(
+        proposal.proposal_id, proposal.digest, context, changeset_id=77
+    )
+    assert not result["success"] and "omit changeset_id" in result["message"]
+    assert not client.posts and not client.puts and context.message is None
+    assert track_tools._get_proposal(proposal.proposal_id).status == "PREVIEWED"
+
+
+@pytest.mark.asyncio
+async def test_new_changeset_metadata_during_confirmation_prevents_upload(road_upload):
+    proposal, client = road_upload
+    client.get_responses["/changeset/77"] = supplied_changeset()
+
+    class ChangingContext(AcceptingContext):
+        async def elicit(self, message, schema):
+            client.get_responses["/changeset/77"] = supplied_changeset(source="changed")
+            return await super().elicit(message, schema)
+
+    context = ChangingContext(proposal.digest)
+    result = await track_tools.apply_osm_edit(
+        proposal.proposal_id, proposal.digest, context, changeset_id=77
+    )
+    assert "Existing changeset: 77" in context.message
+    assert not result["success"] and "source" in result["detail"]
+    assert not client.posts and not client.puts

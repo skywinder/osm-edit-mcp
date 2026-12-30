@@ -304,13 +304,20 @@ async def test_isolated_point_converts_atomically_to_polygon_without_duplicate(
     assert result["success"], result
     data = result["data"]
     assert data["operations"]["delete_nodes"][0]["id"] == 900
+    assert data["conditional_deletions"] == []
+    reopened = await edit_tools.get_edit_proposal(data["proposal_id"])
+    assert reopened["data"]["conditional_deletions"] == []
+    html = track_tools.proposal_preview_resource(data["proposal_id"])
+    assert "Delete 1 node (required for replacement)" in html
+    change = ET.fromstring(
+        track_tools._build_osm_change(store.get(data["proposal_id"]).payload, 77)
+    )
+    assert "if-unused" not in change.find("delete").attrib
     assert data["summary"]["element_operations"] == 6
     source = data["duplicate_search"]["candidates"][0]
     assert source["classification"] == "likely_duplicate"
     assert source["replacement_source"] is True and source["blocking"] is False
-    assert "Source point replaced by polygon" in track_tools.proposal_preview_resource(
-        data["proposal_id"]
-    )
+    assert "Source point replaced by polygon" in html
     context = ConfirmationContext(data["proposal_digest"])
     result = await apply(data, context)
     assert result["success"], result
