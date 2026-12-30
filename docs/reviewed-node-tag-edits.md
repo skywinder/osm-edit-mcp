@@ -60,6 +60,8 @@ limits apply at preview and again before upload.
    full `proposal_digest`. Only relay that real response; never synthesize or
    automatically accept it. A host returning `accept` with `{}` cannot approve
    the required form. If no capable human-facing host is available, stop.
+   To reuse an open changeset, supply `changeset_id` only when its owner,
+   source and comment match the reviewed proposal. Check its ID in the form.
 6. The existing durable store, API/account binding, expiry, atomic claim,
    version checks, one atomic upload and replay protection remain in force.
    Modified-node preflight additionally requires one existing node, complete

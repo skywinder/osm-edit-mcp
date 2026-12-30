@@ -29,6 +29,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Proposal lists reflect expiry before filtering. Host forms summarize the
   proposed changes, and previews describe the actual confirmation policy.
   Production edits still require a human response bound to the exact digest.
+- If you pass an existing `changeset_id` for a road or node tag edit, the
+  form identifies it and its source and comment must match the proposal.
+  Omit the ID to create a dedicated changeset.
+- The live development integration script now requires `--allow-dev-writes`.
+  It uses one changeset and attempts to close it on failure. Installation
+  instructions use offline checks.
 
 ### Fixed
 
@@ -37,6 +43,14 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   changeset and historical versions when the evidence matches. An uncertain
   upload without sufficient evidence still needs manual inspection. Never
   repeat the upload to check its outcome.
+- Return the first verified receipt when another session finishes verification
+  during upload readback. Check the original versions of created POIs,
+  polygon replacements, transit relations and split ways after later edits.
+- Block zero-length road segments after snapping and coordinate rounding.
+  Show conditional road node deletions separately from mandatory point
+  replacement. Export closed `leisure=pitch` ways as areas unless `area=no`.
+- Respect the lifetime supplied by OAuth. Authorization and diagnostics now
+  agree on expired records, including when no lifetime was provided.
 - Clear old bus and GPX review controls on a new request, error or cancellation.
   Keep map proportions and keyboard access on narrow screens.
 - Respect the configured Nominatim service for reverse lookups. Retry an
@@ -52,6 +66,10 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Restart the MCP host and refresh its tool and prompt lists. Keep the same
   private configuration and proposal database. No database migration is
   required. Discovery and road inspection retain their read-only tool sets.
+- If an older installation saved an expired token, run
+  `uvx osm-edit-mcp auth --dev --reauthorize` for development or use
+  `--prod --reauthorize` with the production configuration. Recheck with
+  `uvx osm-edit-mcp doctor --strict`.
 
 ## [0.8.1] - 2026-12-15
 
