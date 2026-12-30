@@ -185,7 +185,9 @@ async def get_edit_capabilities() -> Dict[str, Any]:
     elif authentication["token_state"] in {"missing", "expired"} or any(
         text in auth_error for text in ("write_api", "HTTP 401", "HTTP 403")
     ):
-        next_steps.append(authentication_hint())
+        next_steps.append(
+            authentication_hint(reauthorize=authentication["token_state"] == "expired")
+        )
     else:
         next_steps.append(
             "Check OSM connectivity and write_api permission. Run check_authentication again."

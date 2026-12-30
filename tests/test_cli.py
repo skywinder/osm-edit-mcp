@@ -36,6 +36,7 @@ def test_doctor_reports_expired_oauth_without_secrets(monkeypatch, capsys):
     output = capsys.readouterr().out
     data = json.loads(output)
     assert data["authentication"]["token_state"] == "expired"
+    assert "auth --dev --reauthorize" in output
     assert data["authentication"]["expires_at"] == "2026-01-10T00:00:00Z"
     assert data["production_confirmation"]["host_form_supported"] is None
     assert data["valhalla"]["http_status"] == 404
@@ -207,3 +208,22 @@ def test_cli_checks_real_provider_settings_before_importing_tools(monkeypatch, c
     )
     info = json.loads(result.stdout)
     assert not info["checks_passed"] and "OSM_OVERPASS_URL" in info["next_steps"][0]
+
+
+@pytest.mark.asyncio
+async def test_check_authentication_rejects_expired_record_locally(monkeypatch):
+    from osm_edit_mcp import read_tools
+
+    monkeypatch.setattr(
+        read_tools,
+        "load_oauth_token",
+        lambda: {"access_token": "expired", "expires_at": 1},
+    )
+    monkeypatch.setattr(
+        read_tools,
+        "get_authenticated_client",
+        lambda: pytest.fail("unexpected API call"),
+    )
+    result = await read_tools.check_authentication()
+    assert not result["success"] and not result["authenticated"]
+    assert "auth --dev --reauthorize" in result["message"]
