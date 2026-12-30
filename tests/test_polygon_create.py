@@ -601,7 +601,9 @@ async def test_wrong_area_readback_never_reports_success_or_reuploads(
     assert not (await apply(data))["success"]
     assert len(api.uploads) == 1
     api.tamper = None
+    start = len(api.requests)
     assert (await edit_tools.verify_osm_edit(data["proposal_id"]))["success"]
+    assert not any(r.url.path.endswith("/download") for r in api.requests[start:])
     assert len(api.uploads) == 1
 
 
@@ -615,6 +617,7 @@ async def test_timeout_recovers_exact_area_and_source_deletion_without_reupload(
     api.upload_error = httpx.ReadTimeout("ambiguous upload")
     result = await apply(data)
     assert result["success"], result
+    assert any(r.url.path.endswith("/changeset/77/download") for r in api.requests)
     assert result["data"]["way_id"] == 301 and result["data"]["replaced_node_id"] == 900
     assert store.get(data["proposal_id"]).status == "APPLIED" and len(api.uploads) == 1
 

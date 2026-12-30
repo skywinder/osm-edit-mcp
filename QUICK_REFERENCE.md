@@ -13,7 +13,8 @@ uvx osm-edit-mcp
 Start a terminal check with `uvx osm-edit-mcp doctor`. Set
 `OSM_TOOL_PROFILE=discovery` for place search, `road-inspection` for GPX
 inspection, or `full` for the review and editing workflow. The package
-defaults to `full` on the development API.
+defaults to `full` on the development API. In `full`, `doctor` can contact
+OSM to verify your account and permissions. It never uploads edits.
 
 ### Local development checkout
 

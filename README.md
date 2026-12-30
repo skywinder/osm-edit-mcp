@@ -94,8 +94,10 @@ configuration above.
 
 For a one-shot check, run `uvx osm-edit-mcp doctor` with your client's
 environment. The report lists relevant tools, services and next steps.
-Add `--strict` to require valid provider URLs and, in the full profile,
-verified write access. This check never uploads edits.
+In `full`, a valid OAuth token lets `doctor` read account details and
+permissions from OSM. Both `full` and `road-inspection` check local Valhalla
+availability. The check never uploads edits or sends a search. Add
+`--strict` to require valid provider URLs and, in `full`, verified write access.
 
 ## GPX and editing setup
 
