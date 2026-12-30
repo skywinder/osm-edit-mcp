@@ -31,7 +31,8 @@ export OSM_EDIT_MCP_ENV_FILE="$PWD/.env"
 uv run python status_check.py
 
 # 4. Configure in MCP client (see docs/MCP_CLIENT_SETUP.md)
-# To test: uv run python test_comprehensive.py
+# Check the packaged command locally with synthetic data
+uv run --locked python scripts/smoke_test_mcp_package.py --command osm-edit-mcp
 ```
 
 ## 🔐 OAuth Setup (for write operations)
@@ -58,15 +59,15 @@ uv run python status_check.py
 | `uv run python status_check.py` | Check configuration |
 | `uvx osm-edit-mcp auth --dev` | Authenticate with the development API |
 | `uvx osm-edit-mcp doctor --strict` | Require valid provider addresses and verified write access in the full profile |
-| `uv run python test_comprehensive.py` | Run the dev-API integration suite |
+| `uv run --locked pytest` | Run offline tests from a development checkout |
 
 ### Understanding MCP Servers
 ```bash
 # ⚠️ MCP servers communicate via stdin/stdout
 # They are started by MCP clients, not run directly!
 
-# To test server functionality:
-uv run python test_comprehensive.py
+# Check MCP startup, profiles and a synthetic GPX preview from a checkout
+uv run --locked python scripts/smoke_test_mcp_package.py --command osm-edit-mcp
 
 # To use the server:
 # 1. Configure in your MCP client (Cursor, Claude Desktop, etc.)
@@ -151,8 +152,8 @@ that directory's contents are intentionally ignored by Git.
 ## 📊 Test Results
 
 - `uv run pytest` — unit tests, no network, no writes
-- `uv run python test_comprehensive.py` — integration suite; performs real writes and is
-  pinned to the dev API, so it aborts if configuration resolves to production
+- The optional [live development suite](CONTRIBUTING.md#live-development-checks)
+  creates real test nodes. Skip it when checking an installation.
 
 Coverage by category:
 - Read operations: work without auth

@@ -133,8 +133,9 @@ and element limits, atomically claims the durable proposal, creates a dedicated
 changeset, and sends one `osmChange` containing one new node. A supplied shared
 `changeset_id` is refused because content matching cannot safely recover its
 creation result. The receipt stores real `node_id` and `changeset_id`, mapping,
-URLs and readback verification. Readback must match ID, version, changeset,
-visibility, exact coordinates and the complete tags.
+URLs and readback verification. Readback checks version 1, including its ID,
+changeset, visibility, exact coordinates and complete tags. To see subsequent
+edits, read the current node separately.
 
 The fresh search must still match the reviewed snapshot, including reviewed
 candidate versions and supporting geometry nodes. New suspicious candidates,

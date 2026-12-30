@@ -75,6 +75,10 @@ class OfflineOSM:
                 raise self.upload_exception
             return httpx.Response(200, text=self.upload_response)
         if request.method == "GET" and path.endswith("/node/201"):
+            # A later editor has already published another version.
+            later = created_node_xml(version="2", changeset="88")
+            return httpx.Response(200, text=f"<osm>{later}</osm>")
+        if request.method == "GET" and path.endswith("/node/201/1"):
             return httpx.Response(200, text=f"<osm>{self.node_xml}</osm>")
         if request.method == "GET" and path.endswith("/changeset/77/download"):
             if isinstance(self.download, Exception):
@@ -292,6 +296,7 @@ async def test_full_apply_and_verification_persist_exact_real_ids_and_operations
     assert stored.receipt["node_id"] == 201
     verified = await edit_tools.verify_osm_edit(data["proposal_id"])
     assert verified["success"], verified
+    assert api.requests[-1].url.path.endswith("/node/201/1")
     assert verified["data"]["node_id"] == 201
     assert verified["data"]["changeset_id"] == 77
     assert len(api.uploads) == 1
@@ -521,7 +526,7 @@ async def test_mapping_from_wrong_diff_root_is_not_trusted_for_delayed_recovery(
     assert context.messages == []
     assert len(api.writes) == previous_writes
     assert len(api.changeset_creates) == len(api.uploads) == 1
-    assert not any(request.url.path.endswith("/node/201") for request in api.requests)
+    assert not any(request.url.path.endswith("/node/201/1") for request in api.requests)
 
 
 @pytest.mark.asyncio
@@ -548,7 +553,7 @@ async def test_failed_created_node_readback_stays_uncertain_without_repeat_uploa
 @pytest.mark.parametrize(
     "changes", [{"lon": "33.6937311"}, {"tags": {"shop": "convenience"}}]
 )
-async def test_verify_detects_later_coordinate_or_tag_mismatch(workflow, changes):
+async def test_verify_detects_coordinate_or_tag_mismatch_in_original_version(workflow, changes):
     api, store = workflow
     data = await preview()
     assert (await apply(data))["success"]

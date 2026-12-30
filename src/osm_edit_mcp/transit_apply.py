@@ -11,7 +11,12 @@ from mcp.server.fastmcp import Context
 from . import track_tools
 from .auth import verify_write_identity
 from .config import config
-from .http_client import describe_exception, get_authenticated_client, get_public_client
+from .http_client import (
+    describe_exception,
+    get_element_version,
+    get_authenticated_client,
+    get_public_client,
+)
 from .proposal_store import TRANSIT_ACTIONS, StoredProposal, canonical_digest
 from .transit_data import (
     element_tags,
@@ -297,18 +302,9 @@ async def _readback(
     client: Any, p: StoredProposal, changeset: int, relation_id: int
 ) -> None:
     before = p.payload.get("relation_before")
-    target = f"{p.api_target}/relation/{relation_id}"
-    if before:
-        # Later edits can advance this relation while an uncertain upload is reconciled.
-        target += f"/{before['version'] + 1}"
-    elif p.payload["action"] in {"bus_route_master_create", "bus_stop_area_create"}:
-        target += "/1"
-    response = await client.get(target)
-    response.raise_for_status()
-    root = parse_xml(response.content)
-    if root.tag != "osm" or len(root) != 1:
-        raise ValueError("Expected one OSM relation in readback")
-    _validate_relation(root[0], p, changeset, relation_id)
+    version = before["version"] + 1 if before else 1
+    relation = await get_element_version(client, "relation", relation_id, version)
+    _validate_relation(relation, p, changeset, relation_id)
 
 
 async def _verified_objects(
@@ -465,12 +461,8 @@ async def apply_transit_edit(
                 except Exception:
                     closed = False
         receipt = _receipt(p, changeset, diff, verified, closed)
-        store.finish(proposal_id, "APPLIED", receipt=receipt)
-        return {
-            "success": True,
-            "data": receipt,
-            "message": "Transit edit uploaded and verified",
-        }
+        final = store.finish(proposal_id, "APPLIED", receipt=receipt)
+        return track_tools._applied_result(final, "Transit edit uploaded and verified")
     except asyncio.CancelledError:
         if claimed:
             store.finish(
@@ -485,8 +477,17 @@ async def apply_transit_edit(
         partial = {"changeset_id": changeset, "changeset_closed": closed}
         if claimed:
             status = "RECONCILE_REQUIRED" if upload_started else "FAILED"
-            store.finish(proposal_id, status, receipt=partial, error=error)
-            return {"success": False, "error": error, "status": status, "data": partial}
+            final = store.finish(proposal_id, status, receipt=partial, error=error)
+            if final.status == "APPLIED":
+                return track_tools._applied_result(
+                    final, "Another session verified the original upload."
+                )
+            return {
+                "success": False,
+                "error": error,
+                "status": final.status,
+                "data": final.receipt,
+            }
         return {"success": False, "error": error}
 
 

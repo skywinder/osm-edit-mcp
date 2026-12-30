@@ -12,11 +12,13 @@ from .token_store import load_oauth_token
 WRITE_API_PERMISSION_NAMES = {"write_api", "allow_write_api"}
 
 
-def authentication_hint() -> str:
+def authentication_hint(*, reauthorize: bool = False) -> str:
     """Give an installed command for the configured OAuth realm only."""
     if config.api_environment == "custom":
         return "OAuth is disabled for custom targets. Select an official OSM API first."
     flag = "--dev" if config.is_development_api else "--prod"
+    if reauthorize:
+        flag += " --reauthorize"
     return f"Run 'uvx osm-edit-mcp auth {flag}' in your own terminal with the same environment."
 
 

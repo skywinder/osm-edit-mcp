@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Sequence
 from defusedxml.ElementTree import fromstring as parse_xml
 
 from .config import config
-from .http_client import describe_exception
+from .http_client import describe_exception, get_element_version
 from .node_create_verification import _coordinate, _positive_id, _validate_node
 from .polygon_tools import WAY_ID, validate_polygon_shape
 
@@ -121,52 +121,20 @@ async def verify_polygon_create(
         changeset_id = _positive_id(changeset_id, "Changeset ID")
         mapping = _mapping(payload, diff_results)
         way_id = mapping[("way", WAY_ID)]
-        response = await client.get(f"{config.current_api_base_url}/way/{way_id}/full")
-        response.raise_for_status()
-        root = parse_xml(response.text)
-        if root.tag != "osm" or len(root) != 5:
-            raise ValueError(
-                "Polygon readback must contain exactly one way and four nodes"
-            )
-        elements = {}
-        for element in root:
-            key = (element.tag, int(element.get("id", "0")))
-            if key in elements:
-                raise ValueError("Repeated element in polygon readback")
-            elements[key] = element
-        if set(elements) != {(kind, new_id) for (kind, _), new_id in mapping.items()}:
-            raise ValueError("Polygon readback has missing or unexpected elements")
-        way = elements[("way", way_id)]
+        way = await get_element_version(client, "way", way_id, 1)
         if way.get("visible") != "true":
             raise ValueError("Polygon way visibility is unknown")
         _way(way, payload, mapping, changeset_id)
         for node in payload["create_nodes"]:
             node_id = mapping[("node", node["id"])]
-            _validate_node(
-                elements[("node", node_id)],
-                node,
-                node_id,
-                changeset_id,
-                require_visible=True,
-            )
+            corner = await get_element_version(client, "node", node_id, 1)
+            _validate_node(corner, node, node_id, changeset_id, require_visible=True)
         source = payload.get("replacement")
         if source:
-            response = await client.get(
-                f"{config.current_api_base_url}/node/{source['id']}/history"
+            deletion = await get_element_version(
+                client, "node", source["id"], source["version"] + 1
             )
-            response.raise_for_status()
-            history = parse_xml(response.text)
-            if (
-                history.tag != "osm"
-                or not len(history)
-                or any(
-                    e.tag != "node" or int(e.get("id", "0")) != source["id"]
-                    for e in history
-                )
-            ):
-                raise ValueError("Replacement deletion history is incomplete")
-            latest = max(history, key=lambda e: int(e.get("version", "0")))
-            _deleted(latest, source, changeset_id, require_visible=True)
+            _deleted(deletion, source, changeset_id, require_visible=True)
         return {
             "status": "verified",
             "way_id": way_id,

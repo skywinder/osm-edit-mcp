@@ -181,23 +181,20 @@ class PolygonAPI:
                     else "<osm/>"
                 ),
             )
-        if request.method == "GET" and path.endswith("/node/900/history"):
-            history = [self.source_element()]
-            if self.deleted:
-                history.append(
-                    element(
-                        "node",
-                        {
-                            "id": 900,
-                            "version": self.source_version + 1,
-                            "changeset": 77,
-                            "visible": "false",
-                        },
-                    )
-                )
-            return httpx.Response(200, text=xml("osm", *history))
-        if request.method == "GET" and path.endswith("/way/301/full"):
-            return httpx.Response(200, text=self.full())
+        if request.method == "GET" and path.endswith("/node/900/3"):
+            if not self.deleted:
+                return httpx.Response(404)
+            deleted = element(
+                "node", {"id": 900, "version": 3, "changeset": 77, "visible": "false"}
+            )
+            return httpx.Response(200, text=xml("osm", deleted))
+        if request.method == "GET" and path.endswith("/1"):
+            found = [
+                item
+                for item in ET.fromstring(self.full())
+                if path.endswith(f"/{item.tag}/{item.get('id')}/1")
+            ]
+            return httpx.Response(200, text=xml("osm", *found))
         if request.method == "GET" and path.endswith("/changeset/77/download"):
             return httpx.Response(200, text=self.download())
         if request.method == "PUT" and path.endswith("/changeset/create"):
@@ -304,13 +301,20 @@ async def test_isolated_point_converts_atomically_to_polygon_without_duplicate(
     assert result["success"], result
     data = result["data"]
     assert data["operations"]["delete_nodes"][0]["id"] == 900
+    assert data["conditional_deletions"] == []
+    reopened = await edit_tools.get_edit_proposal(data["proposal_id"])
+    assert reopened["data"]["conditional_deletions"] == []
+    html = track_tools.proposal_preview_resource(data["proposal_id"])
+    assert "Delete 1 node (required for replacement)" in html
+    change = ET.fromstring(
+        track_tools._build_osm_change(store.get(data["proposal_id"]).payload, 77)
+    )
+    assert "if-unused" not in change.find("delete").attrib
     assert data["summary"]["element_operations"] == 6
     source = data["duplicate_search"]["candidates"][0]
     assert source["classification"] == "likely_duplicate"
     assert source["replacement_source"] is True and source["blocking"] is False
-    assert "Source point replaced by polygon" in track_tools.proposal_preview_resource(
-        data["proposal_id"]
-    )
+    assert "Source point replaced by polygon" in html
     context = ConfirmationContext(data["proposal_digest"])
     result = await apply(data, context)
     assert result["success"], result
@@ -321,6 +325,13 @@ async def test_isolated_point_converts_atomically_to_polygon_without_duplicate(
         in context.messages[0]
     )
     assert api.deleted
+    paths = {r.url.path.split("/0.6/")[-1] for r in api.requests}
+    assert {
+        "node/900/3",
+        "way/301/1",
+        *(f"node/{i}/1" for i in range(201, 205)),
+    } <= paths
+    assert "way/301/full" not in paths and "node/900/history" not in paths
     assert result["data"]["replaced_node_id"] == 900
     assert store.get(data["proposal_id"]).status == "APPLIED"
     assert (await edit_tools.verify_osm_edit(data["proposal_id"]))["success"]

@@ -88,7 +88,7 @@ async def test_created_node_verified_with_complete_tags_and_numeric_coordinates(
     assert len(result["verified"]) == 1
     assert result["verified"][0]["actual_version"] == 1
     assert result["failures"] == []
-    assert client.requests == [f"{config.current_api_base_url}/node/123"]
+    assert client.requests == [f"{config.current_api_base_url}/node/123/1"]
 
 
 @pytest.mark.parametrize(
@@ -244,7 +244,7 @@ async def test_recovery_proves_exact_changeset_download_and_independent_node_rea
     assert result["verification"]["status"] == "verified"
     assert client.requests == [
         f"{config.current_api_base_url}/changeset/99/download",
-        f"{config.current_api_base_url}/node/123",
+        f"{config.current_api_base_url}/node/123/1",
     ]
 
 

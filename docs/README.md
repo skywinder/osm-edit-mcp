@@ -173,12 +173,14 @@ not fetch current OSM versions or grant permission to publish.
 | `RECONCILE_REQUIRED` | Check the linked changeset and call `verify_osm_edit` with the original account and API. Never repeat the upload. |
 | `APPLIED` | Inspect the receipt and use `verify_osm_edit` to check the upload again. |
 
-For road and node tag uploads, verification checks each returned ID and
-version against OSM history, including its changeset. Later edits may change
-the current map. If a response was lost before the server saved a usable
-mapping, or historical evidence conflicts, review the original changeset
-manually. A successful readback proves the edit reached OSM. Check whether
-the changeset is closed separately after an interruption.
+Verification reads the uploaded versions from OSM history, including the
+version that deleted a point replaced by a polygon. Later edits may change
+the current map. If a road or tag upload lost its response before the server
+saved a usable mapping, inspect the original changeset manually. POI and
+transit proposals can also use a dedicated changeset download for recovery.
+If evidence conflicts, stop and review the changeset. A successful readback
+proves the edit reached OSM. Check separately whether the changeset closed
+after an interruption.
 
 ## Review workflow
 
@@ -336,7 +338,10 @@ preview_track_road_edit(
 
 Review the current/proposed GeoJSON, exact operations and tags, preserved nodes,
 endpoint connections, warnings, blocking issues, API target, expiry, and
-`proposal_digest`. Ambiguous topology is reported rather than invented.
+`proposal_digest`. The preview blocks consecutive references to the same
+node and segments whose endpoints coincide after snapping or rounding to
+OSM precision. Inspect the selected points and connections before preparing
+a new preview. A closed loop can still reuse its first node at the end.
 
 ### 5. Confirm and apply
 
@@ -345,6 +350,12 @@ publish that reviewed proposal, call it immediately without asking another chat
 question. In production, the tool displays the single final MCP-host elicitation
 for that digest. Apply then checks the live OSM account, `write_api` permission,
 referenced versions, and affected highways before one transactional upload.
+
+By default, apply opens a new changeset. Only road and node tag edits can
+reuse a supplied `changeset_id`. It must be open, belong to the reviewed
+account and have the exact proposed `source` and `comment`. The host form
+identifies the selected changeset, and the server checks the metadata again
+before upload. The caller remains responsible for closing a reused changeset.
 
 The server records `APPLIED` after it matches every approved operation to its
 entry in OSM's upload response and reads back that exact element version.

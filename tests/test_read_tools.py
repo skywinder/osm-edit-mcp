@@ -289,3 +289,26 @@ async def test_tag_frequency_counts_elements_instead_of_distinct_values(monkeypa
     stats = await read_tools.get_osm_statistics("1,1,1.1,1.1")
     assert stats["data"]["tag_frequency"] == {"highway": 100}
     assert not stats["data"]["data_quality"]["duplicate_check_performed"]
+
+
+@pytest.mark.parametrize(
+    "tags,expected",
+    [
+        ({"leisure": "pitch"}, "Polygon"),
+        ({"leisure": "pitch", "area": "no"}, "LineString"),
+        ({"highway": "track"}, "LineString"),
+    ],
+)
+def test_geojson_preserves_surveyed_pitch_and_explicit_area_policy(tags, expected):
+    from src.osm_edit_mcp.area_export import export_geojson
+
+    elements = [
+        {"type": "node", "id": i, "lat": lat, "lon": lon}
+        for i, (lat, lon) in enumerate([(1, 2), (1, 3), (2, 3), (2, 2)], 1)
+    ]
+    elements.append({"type": "way", "id": 7, "nodes": [1, 2, 3, 4, 1], "tags": tags})
+    area = export_geojson(elements, False)["features"][-1]
+    assert area["geometry"]["type"] == expected
+    elements[-1]["nodes"] = [1, 2, 3, 4]
+    open_way = export_geojson(elements, False)["features"][-1]
+    assert open_way["geometry"]["type"] == "LineString"

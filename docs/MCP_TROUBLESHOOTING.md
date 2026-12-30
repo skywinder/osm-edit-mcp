@@ -81,6 +81,12 @@ uvx osm-edit-mcp auth --dev
 uvx osm-edit-mcp doctor --strict
 ```
 
+If `doctor` reports an expired token, run `uvx osm-edit-mcp auth --dev --reauthorize`
+in the same private environment, then repeat `doctor --strict`. For production
+use the production file and `--prod --reauthorize`. The replacement must match
+the existing account. Older versions could save a one-hour expiry even when
+OSM supplied no lifetime. Upgrading leaves stored credentials untouched.
+
 Use a separate OAuth application for production. Never paste tokens into an
 issue, chat, MCP configuration, or debug log.
 

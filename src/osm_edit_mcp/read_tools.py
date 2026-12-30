@@ -13,7 +13,12 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .app import mcp, profile_tool
 from .area_export import METADATA, export_geojson, export_xml
-from .auth import _parse_identity, _parse_permissions, authentication_hint
+from .auth import (
+    _parse_identity,
+    _parse_permissions,
+    _token_is_expired,
+    authentication_hint,
+)
 from .config import config, logger
 from .discovery_errors import DiscoveryError, failure
 from .discovery_models import (
@@ -298,6 +303,13 @@ async def check_authentication() -> Dict[str, Any]:
             "authenticated": False,
             "error": "No authentication token",
             "message": "No OAuth token found. " + authentication_hint(),
+        }
+    if _token_is_expired(token_data):
+        return {
+            "success": False,
+            "authenticated": False,
+            "error": "OAuth token is expired",
+            "message": authentication_hint(reauthorize=True),
         }
     try:
         async with get_authenticated_client() as client:

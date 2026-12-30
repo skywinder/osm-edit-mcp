@@ -691,3 +691,33 @@ async def test_reopen_expired_and_wrong_target_without_offering_apply(
     result = await edit_tools.get_edit_proposal(data["proposal_id"])
     assert not result["success"] and "different API target" in result["error"]
     assert len(node_client) == 1
+
+
+@pytest.mark.asyncio
+async def test_existing_changeset_with_different_source_cannot_publish_tags(node_client, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    data = (await preview())["data"]
+    requested = []
+
+    def handle(request):
+        requested.append((request.method, request.url.path))
+        return httpx.Response(
+            200,
+            text='<osm><changeset id="77" uid="123" open="true">'
+            '<tag k="source" v="unreviewed source"/>'
+            '<tag k="comment" v="Record confirmed permanent closure"/></changeset></osm>',
+        )
+
+    monkeypatch.setattr(
+        track_tools,
+        "get_authenticated_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    )
+    context = AsyncMock()
+    result = await track_tools.apply_osm_edit(
+        data["proposal_id"], data["proposal_digest"], context, changeset_id=77
+    )
+    context.elicit.assert_not_awaited()
+    assert requested == [("GET", "/api/0.6/changeset/77")]
+    assert not result["success"] and "source" in result["detail"]

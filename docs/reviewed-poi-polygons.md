@@ -100,6 +100,11 @@ Success requires exact mapping and readback of the way and all four vertices:
 ordered references, closure by first ID, complete tags only on the way,
 coordinates, visibility, version 1 and correct changeset. Conversion also
 verifies the source's next history version is deleted in this same changeset.
+The replacement requires deletion, so the source ID is absent from
+`conditional_deletions`. Later edits, including a restored source node, do
+not change what was uploaded. Check the current map separately.
+GeoJSON export preserves a closed `leisure=pitch` as an area unless the way
+explicitly has `area=no`.
 An ambiguous upload or failed readback becomes `RECONCILE_REQUIRED`.
 Recovery needs an exact changeset download plus readback of all elements and
 any deletion; empty or incomplete evidence never permits another upload.

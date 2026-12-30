@@ -35,6 +35,7 @@ from dotenv import load_dotenv
 from osm_edit_mcp.auth import (
     _parse_identity,
     _parse_permissions,
+    _token_is_expired,
     has_write_api_permission,
 )
 from osm_edit_mcp.config import validated_env_file
@@ -182,10 +183,16 @@ class OSMOAuth:
                     if not isinstance(token_data, dict):
                         return None
 
-                    token_data["expires_at"] = (
-                        datetime.now().astimezone()
-                        + timedelta(seconds=token_data.get("expires_in", 3600))
-                    ).isoformat()
+                    # OSM can issue tokens without a fixed lifetime. Never
+                    # turn a missing lifetime into a local one-hour deadline.
+                    lifetime = token_data.get("expires_in")
+                    if lifetime is not None:
+                        if type(lifetime) is not int or lifetime <= 0:
+                            print("Invalid OAuth token lifetime")
+                            return None
+                        token_data["expires_at"] = (
+                            datetime.now().astimezone() + timedelta(seconds=lifetime)
+                        ).isoformat()
                     return token_data
                 else:
                     print(f"❌ Token exchange failed: {response.status_code}")
@@ -290,6 +297,9 @@ class OSMOAuth:
         if not access_token:
             print("❌ No access token found. Please authenticate first.")
             return None
+        if _token_is_expired(token_data):
+            print("The stored OAuth token has expired. Use --reauthorize to renew it.")
+            return None
         return await self.validate_access_token(access_token)
 
     async def validate_and_save_token(
@@ -299,6 +309,9 @@ class OSMOAuth:
         access_token = token_data.get("access_token")
         if not access_token:
             print("❌ Token response did not contain an access token")
+            return None
+        if _token_is_expired(token_data):
+            print("The candidate token has expired. The existing token is unchanged.")
             return None
         identity = await self.validate_access_token(access_token, expected_user_id)
         if identity is None:

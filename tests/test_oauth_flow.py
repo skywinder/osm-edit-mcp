@@ -265,3 +265,78 @@ async def test_auth_exit_status_matches_result(monkeypatch, capsys, outcome, sta
     assert "never-print-this" not in capsys.readouterr().out
     if outcome in {"cancel", "denied", "wrong_state", "existing"}:
         oauth.exchange_code_for_token.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_exchange_without_expiry_does_not_invent_a_local_deadline(monkeypatch):
+    async def exchange(self, url, data, headers):
+        return Response(200, payload={"access_token": "candidate"})
+
+    monkeypatch.setattr(AsyncClient, "post", exchange)
+    monkeypatch.setattr(oauth_auth.httpx, "AsyncClient", AsyncClient)
+    received = await OSMOAuth(use_dev_api=True).exchange_code_for_token("code")
+    assert received["access_token"] == "candidate"
+    assert received.get("expires_at") is None
+
+
+@pytest.mark.asyncio
+async def test_expired_record_cannot_report_success_or_replace_a_token(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    oauth = OSMOAuth(use_dev_api=True)
+    monkeypatch.setattr(
+        oauth, "validate_access_token", AsyncMock(return_value={"user_id": 42})
+    )
+    monkeypatch.setattr(
+        oauth_auth,
+        "save_oauth_token",
+        lambda *a, **k: pytest.fail("expired token saved"),
+    )
+    expired = {"access_token": "expired", "user_id": 42, "expires_at": 1}
+    assert await oauth.test_authentication(expired) is None
+    assert await oauth.validate_and_save_token(expired) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [0, -1, True, "60", 60])
+async def test_only_an_explicit_positive_lifetime_sets_expiry(monkeypatch, seconds):
+    import time
+    from datetime import datetime
+
+    async def exchange(self, url, data, headers):
+        return Response(
+            200, payload={"access_token": "candidate", "expires_in": seconds}
+        )
+
+    monkeypatch.setattr(AsyncClient, "post", exchange)
+    monkeypatch.setattr(oauth_auth.httpx, "AsyncClient", AsyncClient)
+    start = time.time()
+    token = await OSMOAuth(use_dev_api=True).exchange_code_for_token("code")
+    if seconds == 60:
+        assert (
+            start + 60
+            <= datetime.fromisoformat(token["expires_at"]).timestamp()
+            <= time.time() + 60
+        )
+    else:
+        assert token is None
+
+
+@pytest.mark.asyncio
+async def test_expired_record_renews_only_the_bound_account(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    monkeypatch.setenv("OSM_DEV_CLIENT_ID", "example")
+    monkeypatch.setenv("OSM_DEV_CLIENT_SECRET", "example")
+    oauth = OSMOAuth(use_dev_api=True)
+    old = {"access_token": "expired", "user_id": 42, "expires_at": 1}
+    oauth.load_existing_token_record = Mock(return_value=(old, True))
+    oauth.validate_access_token = AsyncMock(return_value={"user_id": 42})
+    oauth.exchange_code_for_token = AsyncMock(return_value={"access_token": "new"})
+    oauth.validate_and_save_token = AsyncMock(return_value={"user_id": 42})
+    monkeypatch.setattr(oauth_auth, "OSMOAuth", lambda **kwargs: oauth)
+    url = f"{oauth.redirect_uri}?code=example&state={oauth.state}"
+    monkeypatch.setattr(oauth_auth, "_prompt_for_redirect_url", lambda: url)
+    assert await oauth_auth.main(["--dev", "--no-browser"]) == 0
+    oauth.validate_access_token.assert_not_awaited()
+    oauth.validate_and_save_token.assert_awaited_once_with({"access_token": "new"}, 42)

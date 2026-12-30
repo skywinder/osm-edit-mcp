@@ -126,7 +126,7 @@ class RouteOSM:
                     changes_count=str(int(self.created is not None)),
                 ),
             )
-        if path.endswith("/relation/33") and self.created is not None:
+        if path.endswith("/relation/33/1") and self.created is not None:
             return self.xml("osm", self.created)
         raise AssertionError(f"Unexpected request: {req.method} {path}")
 
@@ -196,6 +196,7 @@ async def test_publish_exact_relation_verify_order_replay(workflow):
         "PUT",
     ]
     assert (await edit_tools.verify_osm_edit(p.proposal_id))["success"]
+    assert api.requests[-1].url.path.endswith("/relation/33/1")
     api.created.remove(api.created.findall("member")[0])
     assert not (await edit_tools.verify_osm_edit(p.proposal_id))["success"]
 

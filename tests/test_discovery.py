@@ -431,3 +431,39 @@ async def test_overpass_does_not_sleep_past_deadline_or_cache_broken_elements():
         assert error.value.code == expected
     no_sleep.assert_not_awaited()
     assert not executor.cache
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "element",
+    [
+        {},
+        {"type": "node"},
+        {"type": "node", "id": True},
+        {"type": "way", "id": -7},
+        {"type": "other", "id": 42},
+        {"type": "node", "id": 42, "tags": []},
+        {"type": "node", "id": 42, "tags": {"name": None}},
+        {"type": "way", "id": 42, "center": "invalid"},
+    ],
+)
+async def test_malformed_overpass_element_cannot_hide_a_place(monkeypatch, element):
+    answers = [
+        {"elements": [element]},
+        {"elements": [{"type": "node", "id": 42, "lat": 1, "lon": 2}]},
+    ]
+
+    def handler(request):
+        return httpx.Response(200, json=answers.pop(0))
+
+    executor = OverpassExecutor(
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(read_tools, "execute_overpass", executor.execute)
+    failure = await read_tools.get_place_details("osm:node:42")
+    assert not failure["success"]
+    assert failure["error_details"]["code"] == "invalid_upstream_response"
+    assert failure["error_details"]["retryable"] and not executor.cache
+    retry = await read_tools.get_place_details("osm:node:42")
+    assert retry["success"] and not answers
+    assert (await read_tools.get_place_details("osm:node:42"))["success"]
