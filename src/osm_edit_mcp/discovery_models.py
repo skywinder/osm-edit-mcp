@@ -120,6 +120,7 @@ class SearchResult(ResultStatus, total=False):
     data: SearchData
     error: str
     error_details: ErrorDetails
+    next_steps: list[str]
 
 
 class LocationCandidate(TypedDict):
@@ -146,6 +147,7 @@ class ResolveResult(ResultStatus, total=False):
     data: ResolveData
     error: str
     error_details: ErrorDetails
+    next_steps: list[str]
 
 
 class DetailsData(TypedDict):
@@ -158,3 +160,4 @@ class DetailsResult(ResultStatus, total=False):
     data: DetailsData
     error: str
     error_details: ErrorDetails
+    next_steps: list[str]

@@ -40,7 +40,8 @@ class OverpassExecutor:
     async def execute(self, query: str) -> dict[str, Any]:
         try:
             return await asyncio.wait_for(
-                self._execute(query), timeout=self.total_timeout
+                self._execute(query, self.clock() + self.total_timeout),
+                timeout=self.total_timeout,
             )
         except asyncio.TimeoutError as exc:
             raise DiscoveryError(
@@ -49,7 +50,7 @@ class OverpassExecutor:
                 retryable=True,
             ) from exc
 
-    async def _execute(self, query: str) -> dict[str, Any]:
+    async def _execute(self, query: str, deadline: float) -> dict[str, Any]:
         async with self.gate:
             cached = self.cache.get(query)
             if cached and cached[0] > self.clock():
@@ -91,9 +92,9 @@ class OverpassExecutor:
                                 self.blocked_until, self.clock() + delay
                             )
                         # Do not shorten a server cooldown to fit our wait budget.
-                        if delay > 30:
+                        if delay > 30 or self.clock() + delay >= deadline:
                             raise DiscoveryError(
-                                f"Overpass Retry-After {value} exceeds the 30s "
+                                f"Overpass Retry-After {delay:g}s exceeds the remaining "
                                 "retry wait budget; retry later",
                                 "rate_limited",
                                 retryable=True,
@@ -110,15 +111,20 @@ class OverpassExecutor:
                         if b"::duplicate_query" in response.content:
                             # Our queries declare a 25-second execution window.
                             # Wait for the dispatcher to expire the earlier request.
-                            delay = max(
-                                26.0,
-                                retry_after(
-                                    response.headers.get("Retry-After"),
-                                    self.wall_clock(),
-                                )
-                                or 0.0,
+                            requested = retry_after(
+                                response.headers.get("Retry-After"), self.wall_clock()
                             )
-                            if not retried_duplicate and attempt < 2 and delay <= 30:
+                            delay = max(26.0, requested or 0.0)
+                            if requested is not None:
+                                self.blocked_until = max(
+                                    self.blocked_until, self.clock() + requested
+                                )
+                            if (
+                                not retried_duplicate
+                                and attempt < 2
+                                and delay <= 30
+                                and self.clock() + delay < deadline
+                            ):
                                 retried_duplicate = True
                                 await self.sleep(delay)
                                 continue
@@ -137,6 +143,7 @@ class OverpassExecutor:
                         not isinstance(data, dict)
                         or data.get("remark")
                         or not isinstance(data.get("elements"), list)
+                        or any(not isinstance(item, dict) for item in data["elements"])
                     ):
                         raise DiscoveryError(
                             "Overpass returned an incomplete or invalid result; "

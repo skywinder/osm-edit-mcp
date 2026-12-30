@@ -8,6 +8,7 @@ import httpx
 from .config import config
 
 Point = Tuple[float, float]
+MAX_REQUEST_POINTS = 5_000
 
 
 def _assert_local_endpoint(url: str) -> str:
@@ -94,12 +95,10 @@ async def match_track(points: Sequence[Point], costing: str = "auto") -> Dict[st
     if costing not in {"auto", "bicycle", "pedestrian", "motor_scooter"}:
         raise ValueError("Unsupported Valhalla costing profile")
     endpoint = _assert_local_endpoint(config.osm_valhalla_url)
-    request_points = list(points)
-    if len(request_points) > 5_000:
-        step = max(1, len(request_points) // 5_000)
-        request_points = request_points[::step]
-        if request_points[-1] != points[-1]:
-            request_points.append(points[-1])
+    # Select at most 5,000 evenly spaced observations, always including both ends.
+    count = min(MAX_REQUEST_POINTS, len(points))
+    indices = [i * (len(points) - 1) // (count - 1) for i in range(count)]
+    request_points = [points[i] for i in indices]
 
     request = {
         "shape": [{"lat": lat, "lon": lon} for lat, lon in request_points],
@@ -124,7 +123,13 @@ async def match_track(points: Sequence[Point], costing: str = "auto") -> Dict[st
         response = await client.post(f"{endpoint}/trace_attributes", json=request)
     response.raise_for_status()
     data = response.json()
-    matched_points = data.get("matched_points") or []
+    matched_points = data.get("matched_points")
+    if (
+        not isinstance(matched_points, list)
+        or len(matched_points) != count
+        or not all(isinstance(item, dict) for item in matched_points)
+    ):
+        raise ValueError("Valhalla returned incomplete observation matches")
     spans = _unmatched_spans(matched_points)
     matched_count = max(
         0,
@@ -133,6 +138,11 @@ async def match_track(points: Sequence[Point], costing: str = "auto") -> Dict[st
             span["end_point_index"] - span["start_point_index"] + 1 for span in spans
         ),
     )
+    # Distances and percentages describe only the sampled observations. The
+    # endpoints of a run refer to the original selection, not the reduced request.
+    for span in spans:
+        for field in ("start_point_index", "end_point_index"):
+            span[field] = indices[span[field]]
     encoded_shape = data.get("shape")
     matched_geometry = decode_polyline6(encoded_shape) if encoded_shape else []
     osm_way_ids = sorted(
@@ -147,6 +157,9 @@ async def match_track(points: Sequence[Point], costing: str = "auto") -> Dict[st
         "costing": costing,
         "input_point_count": len(points),
         "request_point_count": len(request_points),
+        "sampled": count != len(points),
+        "unmatched_index_basis": "zero-based selection indices",
+        "matched_percent_basis": "requested observations",
         "matched_point_count": matched_count,
         "matched_percent": (
             round(100.0 * matched_count / len(matched_points), 1)

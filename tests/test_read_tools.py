@@ -214,3 +214,78 @@ async def test_area_export_preserves_members_and_reports_incomplete_geometry(
     )
     assert "uid" not in raw["elements"][0]
     assert "uid" in elements[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "xml",
+    [
+        "private upstream body",
+        "<html>private upstream body</html>",
+        "<osm><node id='1' lat='0'/></osm>",
+        "<osm><error>private upstream body</error></osm>",
+        "<osm><way id='1'><nd/></way></osm>",
+        "<osm><node id='1' lat='nan' lon='13'/></osm>",
+        "<osm><relation id='private upstream body'/></osm>",
+    ],
+)
+async def test_invalid_area_never_becomes_an_empty_success(monkeypatch, xml):
+    client = Client(Response(xml))
+    monkeypatch.setattr(read_tools, "get_public_client", lambda: client)
+    for tool in (
+        read_tools.get_osm_elements_in_area,
+        read_tools.export_osm_data,
+        read_tools.get_osm_statistics,
+    ):
+        failed = await tool("1,1,1.1,1.1")
+        assert not failed["success"] and "data" not in failed
+        assert failed["error_details"]["code"] == "invalid_upstream_response"
+        assert failed["error_details"]["retryable"]
+        assert "private upstream body" not in str(failed)
+
+
+@pytest.mark.asyncio
+async def test_read_requires_expected_element_and_redacts_history_errors(monkeypatch):
+    client = Client(Response("<osm><way id='5'/></osm>"))
+    monkeypatch.setattr(read_tools, "get_public_client", lambda: client)
+    for tool in (
+        read_tools.get_osm_node,
+        read_tools.get_osm_way,
+        read_tools.get_osm_relation,
+        read_tools.get_changeset,
+    ):
+        result = await tool(3)
+        assert (
+            not result["success"]
+            and result["error_details"]["code"] == "invalid_upstream_response"
+        )
+    client.response = Response("private upstream body")
+    history = await read_tools.get_changeset_history()
+    assert not history["success"] and "private upstream body" not in str(history)
+
+
+@pytest.mark.asyncio
+async def test_invalid_bbox_is_a_local_error(monkeypatch):
+    monkeypatch.setattr(
+        read_tools, "get_public_client", lambda: pytest.fail("unexpected call")
+    )
+    for value in ("oops", "1,1,2,1", "-190,1,1,2", "1,1,1.2,2&x=foo"):
+        result = await read_tools.get_osm_elements_in_area(value)
+        assert result["error_details"]["code"] == "invalid_arguments"
+        assert not result["error_details"]["retryable"]
+
+
+@pytest.mark.asyncio
+async def test_tag_frequency_counts_elements_instead_of_distinct_values(monkeypatch):
+    xml = (
+        "<osm>"
+        + "".join(
+            f"<way id='{i}'><tag k='highway' v='residential'/></way>"
+            for i in range(1, 101)
+        )
+        + "</osm>"
+    )
+    monkeypatch.setattr(read_tools, "get_public_client", lambda: Client(Response(xml)))
+    stats = await read_tools.get_osm_statistics("1,1,1.1,1.1")
+    assert stats["data"]["tag_frequency"] == {"highway": 100}
+    assert not stats["data"]["data_quality"]["duplicate_check_performed"]

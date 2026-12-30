@@ -6,6 +6,7 @@ from typing import Any, Dict
 from defusedxml.ElementTree import fromstring as parse_xml
 from xml.sax.saxutils import quoteattr
 
+
 def build_tags_xml(tags: Dict[str, str]) -> str:
     """Serialise a tag dict into OSM <tag> elements with proper XML escaping.
 
@@ -15,7 +16,7 @@ def build_tags_xml(tags: Dict[str, str]) -> str:
     changeset.
     """
     return "".join(
-        f'<tag k={quoteattr(str(key))} v={quoteattr(str(value))}/>'
+        f"<tag k={quoteattr(str(key))} v={quoteattr(str(value))}/>"
         for key, value in tags.items()
     )
 
@@ -24,9 +25,20 @@ def parse_osm_xml(xml_content: str) -> Dict[str, Any]:
     """Parse OSM XML response into JSON format."""
     try:
         root = parse_xml(xml_content)
+        if root.tag != "osm" or root.find("error") is not None:
+            raise ValueError
         result: Dict[str, Any] = {"elements": []}
 
         for element in root:
+            if element.tag not in {"changeset", "node", "way", "relation"}:
+                if element.tag in {"bounds", "note", "meta"}:
+                    continue
+                raise ValueError
+            if not element.get("id") or any(
+                not tag.get("k") or tag.get("v") is None
+                for tag in element.findall("tag")
+            ):
+                raise ValueError
             if element.tag == "changeset":
                 changeset_data = {
                     "type": "changeset",
@@ -58,30 +70,38 @@ def parse_osm_xml(xml_content: str) -> Dict[str, Any]:
                     "timestamp": element.get("timestamp", ""),
                     "user": element.get("user", ""),
                     "uid": int(element.get("uid", 0)),
-                    "tags": {}
+                    "tags": {},
                 }  # type: Dict[str, Any]
 
                 if element.tag == "node":
-                    elem_data["lat"] = float(element.get("lat", 0))
-                    elem_data["lon"] = float(element.get("lon", 0))
+                    if element.get("visible", "true") != "false":
+                        lat, lon = float(element.attrib["lat"]), float(
+                            element.attrib["lon"]
+                        )
+                        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                            raise ValueError
+                        elem_data.update(lat=lat, lon=lon)
                 elif element.tag == "way":
-                    # A malformed <nd> without a ref would otherwise raise
-                    # TypeError from int(None) and fail the whole parse.
                     elem_data["nodes"] = [
-                        int(ref) for ref in (nd.get("ref") for nd in element.findall("nd"))
-                        if ref is not None
+                        int(nd.attrib["ref"]) for nd in element.findall("nd")
                     ]
                 elif element.tag == "relation":
                     elem_data["members"] = []
                     for member in element.findall("member"):
                         ref = member.get("ref")
-                        if ref is None:
-                            continue
-                        elem_data["members"].append({
-                            "type": member.get("type"),
-                            "ref": int(ref),
-                            "role": member.get("role", "")
-                        })
+                        if ref is None or member.get("type") not in {
+                            "node",
+                            "way",
+                            "relation",
+                        }:
+                            raise ValueError
+                        elem_data["members"].append(
+                            {
+                                "type": member.get("type"),
+                                "ref": int(ref),
+                                "role": member.get("role", ""),
+                            }
+                        )
 
                 # Parse tags
                 for tag in element.findall("tag"):
@@ -90,5 +110,5 @@ def parse_osm_xml(xml_content: str) -> Dict[str, Any]:
                 result["elements"].append(elem_data)
 
         return result
-    except ET.ParseError as e:
-        return {"error": f"Failed to parse XML: {str(e)}"}
+    except (ET.ParseError, KeyError, TypeError, ValueError, OverflowError):
+        return {"error": "Failed to parse XML from the OSM API"}

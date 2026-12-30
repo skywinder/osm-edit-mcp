@@ -88,3 +88,32 @@ async def test_valhalla_must_remain_local(monkeypatch):
 
     with pytest.raises(ValueError, match="must be local"):
         await valhalla.match_track([(1.0, 2.0), (1.1, 2.1)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n", [4999, 5000, 5001, 9999, 10000, 10001, 100000])
+async def test_sampling_is_bounded_and_reports_original_selection_indices(
+    monkeypatch, n
+):
+    points = [(i / 1_000_000, 0) for i in range(n)]
+    size = min(n, 5000)
+    matches = [{"type": "matched"}] * (size - 2) + [{"type": "unmatched"}] * 2
+    client = Client(Response({"matched_points": matches}))
+    monkeypatch.setattr(valhalla.httpx, "AsyncClient", lambda **kw: client)
+    result = await valhalla.match_track(points)
+    sampled = [point["lat"] for point in client.request[1]["shape"]]
+    assert len(sampled) == len(set(sampled)) == result["request_point_count"] == size
+    assert sampled[0] == 0 and sampled[-1] == points[-1][0]
+    assert result["unmatched_spans"] == [
+        {"start_point_index": round(sampled[-2] * 1_000_000), "end_point_index": n - 1}
+    ]
+    assert result["sampled"] == (size < n)
+    assert result["matched_point_count"] == size - 2
+
+
+@pytest.mark.asyncio
+async def test_unusable_matches_do_not_classify_road_as_unmatched(monkeypatch):
+    client = Client(Response({"matched_points": [{"type": "unmatched"}]}))
+    monkeypatch.setattr(valhalla.httpx, "AsyncClient", lambda **kw: client)
+    with pytest.raises(ValueError, match="incomplete"):
+        await valhalla.match_track([(1, 2), (3, 4)])
