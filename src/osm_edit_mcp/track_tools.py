@@ -46,7 +46,11 @@ from .proposal_store import (
     StoredProposal,
     canonical_digest,
 )
-from .road_verification import verify_stored_upload, verify_versioned_upload
+from .road_verification import (
+    road_geometry_issues,
+    verify_stored_upload,
+    verify_versioned_upload,
+)
 from .token_store import get_current_user_info, load_oauth_token
 from .track_comparison import SAMPLE_SPACING_M, pairwise_distances
 from .valhalla import match_track as valhalla_match_track
@@ -1563,7 +1567,6 @@ def proposal_preview_resource(proposal_id: str) -> str:
     )
 
 
-
 @profile_tool(
     annotations=ToolAnnotations(
         readOnlyHint=True,
@@ -2130,6 +2133,12 @@ async def _preview_create(
             "element_operations": operation_count,
         },
     }
+    connection_nodes = {
+        ref: node
+        for way in fetched_connection_ways.values()
+        for ref, node in way["nodes"].items()
+    }
+    blocking.extend(road_geometry_issues(payload, connection_nodes))
     proposal = _store_proposal(payload, verified_osm_uid)
     return _proposal_result(
         proposal,
@@ -2350,7 +2359,7 @@ async def _preview_update(
         "A single GPS trace can be offset by several metres; compare the preview "
         "with other permitted evidence before applying."
     ]
-    payload = {
+    payload: Dict[str, Any] = {
         "action": "update",
         "track_hash": track_hash,
         "segment_id": segment.segment_id,
@@ -2395,6 +2404,7 @@ async def _preview_update(
             "element_operations": operation_count,
         },
     }
+    payload["blocking_issues"].extend(road_geometry_issues(payload, all_nodes))
     proposal = _store_proposal(payload, verified_osm_uid)
     return _proposal_result(
         proposal,
@@ -2882,6 +2892,7 @@ async def _validate_proposal_versions(client: Any, payload: Dict[str, Any]) -> N
                 "Highway geometry in the affected area changed after preview; "
                 "create a fresh proposal"
             )
+    existing_nodes: Dict[int, Dict[str, Any]] = {}
     for way_id_text, snapshot in payload.get("snapshot_ways", {}).items():
         way_id = int(way_id_text)
         current = await _fetch_way_full(client, way_id)
@@ -2893,6 +2904,7 @@ async def _validate_proposal_versions(client: Any, payload: Dict[str, Any]) -> N
             raise ValueError(
                 f"Way {way_id} changed after preview; create a fresh proposal"
             )
+        existing_nodes.update(current["nodes"])
     for node_id_text, snapshot in payload.get("snapshot_nodes", {}).items():
         node_id = int(node_id_text)
         response = await client.get(f"{config.current_api_base_url}/node/{node_id}")
@@ -2911,6 +2923,11 @@ async def _validate_proposal_versions(client: Any, payload: Dict[str, Any]) -> N
             != snapshot["tags"]
         ):
             raise ValueError(f"Referenced node {node_id} changed after preview")
+        if node.get("lat") is not None and node.get("lon") is not None:
+            existing_nodes[node_id] = {"lat": node.get("lat"), "lon": node.get("lon")}
+    issues = road_geometry_issues(payload, existing_nodes)
+    if issues:
+        raise ValueError(" ".join(issues))
     delete_nodes = payload.get("delete_nodes", [])
     if delete_nodes:
         protected = await _node_protection_flags(client, delete_nodes)
@@ -3024,6 +3041,17 @@ async def _inspect_changeset_download(changeset_id: int) -> Dict[str, Any]:
         }
 
 
+def _applied_result(final: StoredProposal, message: str) -> Dict[str, Any]:
+    """The first verified receipt wins, even if a concurrent upload finishes later."""
+    if final.status != "APPLIED" or not final.receipt:
+        return _failure(
+            "No verified receipt",
+            "Check the original changeset with verify_osm_edit. Do not repeat the upload.",
+            proposal_status=final.status,
+        )
+    return {"success": True, "data": final.receipt, "message": message}
+
+
 async def _apply_osm_edit_internal(
     proposal_id: str,
     proposal_digest: str,
@@ -3084,13 +3112,13 @@ async def _apply_osm_edit_internal(
             "verification": verification,
         }
 
-    def record_interrupted_upload() -> None:
+    def record_interrupted_upload() -> Optional[StoredProposal]:
         # Cancellation can interrupt the POST, readback or error recovery.
         # Never release another caller's claim or suggest repeating a POST.
         if not owns_claim:
-            return
+            return None
         status = "RECONCILE_REQUIRED" if upload_started else "FAILED"
-        _PROPOSAL_STORE.finish(
+        final = _PROPOSAL_STORE.finish(
             proposal_id,
             status,
             receipt=upload_evidence() if upload_started else None,
@@ -3100,7 +3128,8 @@ async def _apply_osm_edit_internal(
                 else "Request cancelled before upload"
             ),
         )
-        proposal.status = status
+        proposal.status = final.status
+        return final
 
     try:
         async with get_authenticated_client() as client:
@@ -3208,18 +3237,18 @@ async def _apply_osm_edit_internal(
         }
         if payload.get("action") in POI_CREATE_ACTIONS:
             receipt.update(_poi_create_identity(payload, diff_results))
-        _PROPOSAL_STORE.finish(proposal_id, "APPLIED", receipt=receipt)
-        proposal.status = "APPLIED"
-        return {
-            "success": True,
-            "data": receipt,
-            "message": "OSM edit uploaded successfully",
-        }
+        final = _PROPOSAL_STORE.finish(proposal_id, "APPLIED", receipt=receipt)
+        proposal.status = final.status
+        return _applied_result(final, "OSM edit uploaded successfully")
     except asyncio.CancelledError:
         record_interrupted_upload()
         raise
     except ProposalStoreError as exc:
-        record_interrupted_upload()
+        interrupted = record_interrupted_upload()
+        if interrupted and interrupted.status == "APPLIED":
+            return _applied_result(
+                interrupted, "Another session verified the original upload."
+            )
         return _failure(
             type(exc).__name__,
             (
@@ -3251,13 +3280,14 @@ async def _apply_osm_edit_internal(
                         receipt = _node_create_receipt(
                             proposal, int(active_changeset_id), reconciliation
                         )
-                        _PROPOSAL_STORE.finish(proposal_id, "APPLIED", receipt=receipt)
-                        proposal.status = "APPLIED"
-                        return {
-                            "success": True,
-                            "data": receipt,
-                            "message": "POI creation reconciled and verified without repeating the upload",
-                        }
+                        final = _PROPOSAL_STORE.finish(
+                            proposal_id, "APPLIED", receipt=receipt
+                        )
+                        proposal.status = final.status
+                        return _applied_result(
+                            final,
+                            "POI creation reconciled and verified without repeating the upload",
+                        )
                 else:
                     reconciliation = await _inspect_changeset_download(
                         int(active_changeset_id)
@@ -3268,14 +3298,15 @@ async def _apply_osm_edit_internal(
         pending_receipt = {**upload_evidence(), "reconciliation": reconciliation}
         if upload_confirmed and payload.get("action") in POI_CREATE_ACTIONS:
             pending_receipt.update(_poi_create_identity(payload, diff_results))
+        outcome = None
         try:
-            _PROPOSAL_STORE.finish(
+            outcome = _PROPOSAL_STORE.finish(
                 proposal_id,
                 status,
                 receipt=pending_receipt if is_ambiguous_upload else None,
                 error=describe_exception(exc),
             )
-            proposal.status = status
+            status = proposal.status = outcome.status
         except Exception:
             pass
         if owned_changeset and active_changeset_id is not None:
@@ -3283,6 +3314,10 @@ async def _apply_osm_edit_internal(
                 await close_changeset(int(active_changeset_id))
             except Exception:
                 pass
+        if outcome and outcome.status == "APPLIED":
+            return _applied_result(
+                outcome, "Another session verified the original upload."
+            )
         return _failure(
             type(exc).__name__,
             (
@@ -3437,11 +3472,15 @@ def _approval_blocker(proposal: Proposal) -> Optional[Dict[str, Any]]:
             f"Proposal is {proposal.status.lower()}. {message}",
             proposal_status=proposal.status,
         )
-    if proposal.payload.get("blocking_issues"):
+    # Recheck older previews saved before the post-snap geometry guard.
+    issues = proposal.payload.get("blocking_issues", [])
+    if not issues and proposal.status != "APPLIED":
+        issues = road_geometry_issues(proposal.payload)
+    if issues:
         return _failure(
             "Proposal is blocked",
             "Resolve the blocking issues and review the revised proposal first",
-            blocking_issues=proposal.payload["blocking_issues"],
+            blocking_issues=issues,
         )
     return None
 

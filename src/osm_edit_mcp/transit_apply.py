@@ -465,12 +465,8 @@ async def apply_transit_edit(
                 except Exception:
                     closed = False
         receipt = _receipt(p, changeset, diff, verified, closed)
-        store.finish(proposal_id, "APPLIED", receipt=receipt)
-        return {
-            "success": True,
-            "data": receipt,
-            "message": "Transit edit uploaded and verified",
-        }
+        final = store.finish(proposal_id, "APPLIED", receipt=receipt)
+        return track_tools._applied_result(final, "Transit edit uploaded and verified")
     except asyncio.CancelledError:
         if claimed:
             store.finish(
@@ -485,8 +481,17 @@ async def apply_transit_edit(
         partial = {"changeset_id": changeset, "changeset_closed": closed}
         if claimed:
             status = "RECONCILE_REQUIRED" if upload_started else "FAILED"
-            store.finish(proposal_id, status, receipt=partial, error=error)
-            return {"success": False, "error": error, "status": status, "data": partial}
+            final = store.finish(proposal_id, status, receipt=partial, error=error)
+            if final.status == "APPLIED":
+                return track_tools._applied_result(
+                    final, "Another session verified the original upload."
+                )
+            return {
+                "success": False,
+                "error": error,
+                "status": final.status,
+                "data": final.receipt,
+            }
         return {"success": False, "error": error}
 
 

@@ -1634,3 +1634,124 @@ async def test_verification_without_acknowledgement_preserves_active_claim(road_
     assert not result["success"] and "Do not repeat" in result["next_steps"][0]
     assert store.get(proposal.proposal_id).status == "APPLYING"
     assert not client.posts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_read", [False, True])
+async def test_concurrent_verification_preserves_the_first_verified_receipt(
+    road_upload, monkeypatch, failed_read
+):
+    proposal, client = road_upload
+    second_store = ProposalStore(track_tools._PROPOSAL_STORE.path)
+    monkeypatch.setattr(edit_tools, "_PROPOSAL_STORE", second_store)
+    monkeypatch.setattr(edit_tools, "get_authenticated_client", lambda: client)
+    monkeypatch.setattr(
+        edit_tools, "verify_write_identity", track_tools.verify_write_identity
+    )
+    monkeypatch.setattr(track_tools, "get_public_client", lambda: client)
+    waiting, resume = asyncio.Event(), asyncio.Event()
+    fetch = client.get
+
+    async def pause_first_read(url):
+        if url.endswith("/node/101/1") and not waiting.is_set():
+            waiting.set()
+            await resume.wait()
+            if failed_read:
+                return FakeResponse(503)
+        return await fetch(url)
+
+    monkeypatch.setattr(client, "get", pause_first_read)
+    uploading = asyncio.create_task(
+        track_tools.apply_osm_edit(
+            proposal.proposal_id, proposal.digest, AcceptingContext(proposal.digest)
+        )
+    )
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        verified = await edit_tools.verify_osm_edit(proposal.proposal_id)
+        assert verified["success"] and verified["status"] == "APPLIED"
+        receipt = second_store.get(proposal.proposal_id).receipt
+    finally:
+        resume.set()
+        result = await uploading
+
+    assert result["success"], result
+    assert second_store.get(proposal.proposal_id).status == "APPLIED"
+    assert result["data"] == receipt == second_store.get(proposal.proposal_id).receipt
+    assert len(client.posts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snap", [True, False])
+async def test_create_blocks_collapsed_edges_after_snapping_or_rounding(
+    monkeypatch, snap
+):
+    async def nearby(*args):
+        return [], {12: {"lat": 40, "lon": 50, "version": 3}} if snap else {}
+
+    async def limits(client):
+        return 2000, 10000
+
+    client = FakeClient(
+        {
+            "/node/12": FakeResponse(
+                text='<osm><node id="12" lat="40" lon="50" version="3"/></osm>'
+            )
+        }
+    )
+    monkeypatch.setattr(track_tools, "_nearby_highways", nearby)
+    monkeypatch.setattr(track_tools, "_fetch_api_limits", limits)
+    monkeypatch.setattr(track_tools, "get_authenticated_client", lambda: client)
+    lon = "50.00004" if snap else "50.00000004"
+    gpx = (
+        '<gpx><trk><trkseg><trkpt lat="40" lon="50"/>'
+        f'<trkpt lat="40" lon="{lon}"/></trkseg></trk></gpx>'
+    )
+    reply = await track_tools.preview_track_road_edit(
+        action="create",
+        gpx_xml=gpx,
+        segment_id="trk-0-seg-0",
+        tags={"highway": "path"},
+        changeset_comment="Record surveyed path",
+        changeset_source="survey",
+    )
+    assert not reply["success"]
+    data = reply["data"]
+    assert any("zero-length" in reason for reason in data["blocking_issues"])
+    context = AcceptingContext(data["proposal_digest"])
+    result = await track_tools.apply_osm_edit(
+        data["proposal_id"], data["proposal_digest"], context
+    )
+    assert not result["success"] and context.message is None and not client.posts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate_ref", [False, True])
+async def test_saved_collapsed_road_is_blocked_before_confirmation(
+    road_upload, duplicate_ref
+):
+    original, client = road_upload
+    payload = original.payload
+    if duplicate_ref:
+        payload["create_ways"][0]["node_ids"] = [12, 12]
+    else:
+        payload["create_nodes"][1].update(lat=1.0, lon=2.00000004)
+    legacy = track_tools._store_proposal(payload, verified_osm_uid=123)
+    context = AcceptingContext(legacy.digest)
+    result = await track_tools.apply_osm_edit(
+        legacy.proposal_id, legacy.digest, context
+    )
+    assert not result["success"] and "zero-length" in result["blocking_issues"][0]
+    assert context.message is None and not client.posts and not client.puts
+
+
+def test_road_geometry_preserves_closed_loops_and_checks_inserted_nodes():
+    payload = {
+        "action": "update",
+        "create_nodes": [{"id": -1, "lat": 40.0, "lon": 50.0001}],
+        "modify_ways": [{"id": 7, "node_ids": [12, -1, 13, 12]}],
+    }
+    existing = {12: {"lat": 40.0, "lon": 50.0}, 13: {"lat": 40.01, "lon": 50.0}}
+    assert not track_tools.road_geometry_issues(payload, existing)
+    existing[12]["lon"] = 50.00010004
+    assert "zero-length" in track_tools.road_geometry_issues(payload, existing)[0]

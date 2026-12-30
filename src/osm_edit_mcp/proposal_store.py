@@ -565,7 +565,8 @@ class ProposalStore:
         *,
         receipt: Optional[Dict[str, Any]] = None,
         error: Optional[str] = None,
-    ) -> None:
+    ) -> StoredProposal:
+        """Return the durable outcome, including a concurrent verifier's receipt."""
         if status not in {"APPLIED", "FAILED", "STALE", "RECONCILE_REQUIRED"}:
             raise ValueError(f"Unsupported proposal terminal status: {status}")
         with self._connection() as connection:
@@ -583,6 +584,14 @@ class ProposalStore:
                     proposal_id,
                 ),
             )
+            # An independent verify can complete the claim during readback.
+            # Never overwrite its outcome or infer success from a no-op UPDATE.
+            row = connection.execute(
+                "SELECT * FROM proposals WHERE proposal_id=?", (proposal_id,)
+            ).fetchone()
+            if row is None:
+                raise ProposalStoreError("Unknown proposal")
+            return self._from_row(row)
 
     def record_reconciliation(
         self,

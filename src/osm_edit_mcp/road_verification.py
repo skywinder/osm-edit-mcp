@@ -125,6 +125,41 @@ def _osm_coordinate(value: Any, limit: int) -> Decimal:
     return Decimal(-units if value_scaled < 0 else units).scaleb(-7)
 
 
+def road_geometry_issues(
+    payload: Record, existing_nodes: dict[int, Record] | None = None
+) -> list[str]:
+    """Check consecutive vertices after snapping, splicing and OSM rounding."""
+    if payload.get("action") not in {"create", "update"}:
+        return []
+    created = payload.get("create_ways", [])
+    points: dict[int, Sequence[Any]] = {}
+    # A saved create preview includes the snapped endpoints. Other existing
+    # nodes are supplied by the full ways fetched at preview and again at apply.
+    if len(created) == 1:
+        points.update(zip(created[0]["node_ids"], payload.get("context_points", [])))
+    for node_id, node in (existing_nodes or {}).items():
+        points[node_id] = (node["lat"], node["lon"])
+    for node in payload.get("create_nodes", []):
+        points[node["id"]] = (node["lat"], node["lon"])
+    positions = {
+        ref: (_osm_coordinate(lat, 90), _osm_coordinate(lon, 180))
+        for ref, (lat, lon) in points.items()
+    }
+    issues = []
+    for way in [*created, *payload.get("modify_ways", [])]:
+        refs = way["node_ids"]
+        if len(refs) < 2:
+            issues.append(f"Way {way['id']} requires at least two vertices")
+        for index, (a, b) in enumerate(zip(refs, refs[1:]), start=1):
+            if a == b or (a in positions and positions[a] == positions.get(b)):
+                issues.append(
+                    f"Way {way['id']} has a zero-length segment at vertices "
+                    f"{index} and {index + 1}. Review the track and endpoint snaps."
+                )
+                break
+    return issues
+
+
 def _verify_node(element: Any, expected: Record) -> None:
     for key, limit in (("lat", 90), ("lon", 180)):
         if _coordinate(element.get(key), limit) != _osm_coordinate(
