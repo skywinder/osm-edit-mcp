@@ -286,6 +286,7 @@ async def get_server_info() -> Dict[str, Any]:
                     "preview_track_road_edit",
                     "apply_osm_edit",
                     "list_edit_proposals",
+                    "get_edit_proposal",
                     "verify_osm_edit",
                 ],
                 "raw_write_tools_registered": config.direct_write_tools_enabled,

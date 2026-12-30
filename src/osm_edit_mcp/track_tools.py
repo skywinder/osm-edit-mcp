@@ -38,6 +38,7 @@ from .http_client import (
 )
 from .overpass import overpass
 from .place_features import ATTRIBUTION
+from .proposal_review import POI_CREATE_ACTIONS, requires_host_confirmation, review_intro, review_page, node_tag_diff
 from .proposal_store import (
     TRANSIT_ACTIONS,
     ProposalStore,
@@ -52,7 +53,6 @@ from .valhalla import match_track as valhalla_match_track
 from .write_tools import close_changeset
 
 Point = Tuple[float, float]  # (lat, lon)
-POI_CREATE_ACTIONS = frozenset({"node_create", "polygon_create"})
 MAX_WAY_NODES_FALLBACK = 2_000
 MAX_CHANGESET_ELEMENTS_FALLBACK = 10_000
 DEFAULT_SIMPLIFY_TOLERANCE_M = 3.0
@@ -917,15 +917,6 @@ def _get_proposal(proposal_id: str) -> Optional[Proposal]:
     return proposal
 
 
-def _requires_host_confirmation(action: str) -> bool:
-    return (
-        config.osm_require_host_confirmation
-        or not config.is_development_api
-        or action in POI_CREATE_ACTIONS
-        or action in TRANSIT_ACTIONS
-    )
-
-
 def _proposal_result(
     proposal: Proposal,
     current_geojson: Dict[str, Any],
@@ -937,7 +928,7 @@ def _proposal_result(
         "proposed_geojson": proposed_geojson,
     }
     _PROPOSAL_STORE.update_payload(proposal.proposal_id, payload)
-    confirmation = _requires_host_confirmation(payload["action"])
+    confirmation = requires_host_confirmation(payload["action"])
     return {
         "success": not payload["blocking_issues"],
         "data": {
@@ -1250,10 +1241,12 @@ def _map_preview_html(
     title: str,
     layers: Dict[str, Dict[str, Any]],
     details: str = "",
-    guidance: str = "Review the exact geometry and warnings in the tool result before approval.",
+    intro: str = "",
+    *,
+    collapse_map: bool = False,
 ) -> str:
     """Render a dependency-free review map for MCP resource-capable hosts."""
-    serialized = json.dumps(layers, ensure_ascii=False).replace("</", "<\\/")
+    serialized = json.dumps(layers, ensure_ascii=False).replace("<", "\\u003c")
     colors = {
         "current": "#637381",
         "proposed": "#e53935",
@@ -1291,22 +1284,13 @@ def _map_preview_html(
         f'<span><i class="swatch" style="background:{colors[name]}"></i>{html.escape(labels[name])}</span>'
         for name in layers
     )
-    return f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>{html.escape(title)}</title>
-<style>
-body {{ margin:0; font:14px system-ui; background:#101418; color:#eef2f5; }}
-header {{ padding:12px 16px; background:#182028; }}
-canvas {{ width:100%; height:70vh; display:block; background:#e8eee4; }}
-a {{ color:#80c7ff; }}
-.legend {{ padding:10px 16px; display:flex; gap:18px; }}
-.swatch {{ display:inline-block; width:18px; height:4px; margin-right:6px; }}
-section {{ padding:12px 16px; overflow-wrap:anywhere; }}
-pre {{ white-space:pre-wrap; }}
-</style></head><body><header><strong>{html.escape(title)}</strong><br>
-{html.escape(guidance)}</header>
-<canvas id="map" width="1200" height="760"></canvas>
-<div class="legend">{legend}</div>{details}
-<script>
+    canvas = (
+        f'<canvas id="map" width="1200" height="760" role="img" aria-label="{html.escape(title)} geometry"></canvas>'
+        f'<div class="legend">{legend}</div>'
+    )
+    if collapse_map:
+        canvas = f"<details><summary>Location on the map</summary>{canvas}</details>"
+    script = f"""<script>
 const layers={serialized}; const canvas=document.getElementById('map');
 const colors={json.dumps(colors)};
 const ctx=canvas.getContext('2d'); const lines=[], dots=[];
@@ -1332,7 +1316,8 @@ if(pts.length) {{
  if(maxX===minX) {{ minX-=0.0005; maxX+=0.0005; }}
  if(maxY===minY) {{ minY-=0.0005; maxY+=0.0005; }}
  const sx=(canvas.width-80)/Math.max(maxX-minX,1e-9), sy=(canvas.height-80)/Math.max(maxY-minY,1e-9);
- const scale=Math.min(sx,sy); const project=p=>[40+(xOf(p)-minX)*scale,canvas.height-40-(p[1]-minY)*scale];
+ const scale=Math.min(sx,sy);
+ const project=p=>[canvas.width/2+(xOf(p)-(minX+maxX)/2)*scale,canvas.height/2-(p[1]-(minY+maxY)/2)*scale];
  function labelAt(label,p) {{ if(!label) return; const q=project(p); ctx.font='16px system-ui';
  ctx.lineWidth=3; ctx.strokeStyle='#fff'; ctx.strokeText(label,q[0]+10,q[1]-10);
  ctx.fillStyle='#182028'; ctx.fillText(label,q[0]+10,q[1]-10); }}
@@ -1345,7 +1330,8 @@ if(pts.length) {{
  ctx.fillStyle=colors[name]; ctx.arc(...q,8,0,2*Math.PI); ctx.fill(); }}
  for(const [name,point,label] of dots) labelAt(label,point);
 }}
-</script></body></html>"""
+</script>"""
+    return review_page(title, intro + canvas + details + script)
 
 
 @profile_resource(
@@ -1363,6 +1349,11 @@ def track_selection_preview_resource(selection_id: str) -> str:
                 [_line_feature(selection.points, {"state": "selected_gpx"})]
             )
         },
+        intro=(
+            f'<p>{len(selection.points)} survey points · Indices {selection.start_point_index}'
+            f'–{selection.end_point_index} · Segment {html.escape(selection.segment_id)}</p>'
+            '<p class="next">This selection is for inspection only. No edit has been proposed or uploaded.</p>'
+        ),
     )
 
 
@@ -1489,9 +1480,10 @@ def track_comparison_preview_resource(comparison_id: str) -> str:
     mime_type="text/html",
 )
 def proposal_preview_resource(proposal_id: str) -> str:
-    proposal = _get_proposal(proposal_id)
+    proposal = _PROPOSAL_STORE.get(proposal_id)
     if proposal is None:
         raise ValueError("Unknown or expired proposal")
+    intro = review_intro(proposal)
     review = proposal.payload.get("_review", {})
     if proposal.payload.get("action") in {
         "bus_route_master_create",
@@ -1499,22 +1491,19 @@ def proposal_preview_resource(proposal_id: str) -> str:
     }:
         from .transit_master import master_review_html
 
-        return master_review_html(proposal)
+        return master_review_html(proposal, intro)
     if proposal.payload.get("action") in {
         "bus_stop_area_create",
         "bus_stop_area_update",
     }:
         from .transit_stop_area import stop_area_review_html
 
-        return stop_area_review_html(proposal)
+        return stop_area_review_html(proposal, intro)
     if proposal.payload.get("action") in {"bus_route_create", "bus_route_update"}:
         from .transit_tools import route_review_html
 
-        return route_review_html(proposal)
+        return route_review_html(proposal, intro)
     if proposal.payload.get("action") in POI_CREATE_ACTIONS:
-        stored = _PROPOSAL_STORE.get(proposal_id)
-        if stored is None:
-            raise ValueError("Unknown or expired proposal")
         layers = {
             "current": _feature_collection([]),
             "suspected": _feature_collection([]),
@@ -1551,34 +1540,28 @@ def proposal_preview_resource(proposal_id: str) -> str:
             if proposal.payload.get("action") == "polygon_create"
             else "Proposed point"
         )
-        reviewed_operations = {
-            "create_nodes": proposal.payload["create_nodes"],
-            "create_ways": proposal.payload["create_ways"],
-            "delete_nodes": proposal.payload["delete_nodes"],
-        }
-        warning_html = "".join(
-            f"<p>{html.escape(warning)}</p>"
-            for warning in proposal.payload.get("warnings", [])
-        )
         details = (
-            f"<section><p>Status: {html.escape(stored.status)}. SHA-256: {html.escape(stored.digest)}</p>"
-            f"<h2>{proposed_label}</h2><pre>{html.escape(json.dumps(reviewed_operations, ensure_ascii=False, indent=2))}</pre>{warning_html}"
-            "<h2>Existing objects and review decisions</h2>"
-            + "<ul>"
-            + "".join(rows)
-            + "</ul>"
+            "<section><h2>Existing objects and review decisions</h2><ul>"
+            + "".join(rows) + "</ul></section>" if rows else ""
         )
-        if stored.status == "SUPERSEDED":
-            details += f"<p>Replaced by proposal {html.escape(stored.payload['_superseded_by'])}. This revision cannot be applied.</p>"
-        details += "</section>"
-        return _map_preview_html(f"OSM POI proposal {proposal_id}", layers, details)
+        return _map_preview_html(proposed_label, layers, details, intro)
+    action = proposal.payload.get("action", "")
+    title = {
+        "create": "New road",
+        "update": "Road geometry update",
+        "node_tag_update": "Review node tags",
+        "bus_way_split": "Road split for a bus route",
+    }.get(action, "OSM edit proposal")
     return _map_preview_html(
-        f"OSM proposal {proposal_id}",
+        title,
         {
             "current": review.get("current_geojson", _feature_collection([])),
             "proposed": review.get("proposed_geojson", _feature_collection([])),
         },
+        intro=intro,
+        collapse_map=action == "node_tag_update",
     )
+
 
 
 @profile_tool(
@@ -2699,6 +2682,7 @@ async def preview_node_tag_edit(
         )
         proposal = _store_proposal(payload, int(identity["user_id"]))
         result = _proposal_result(proposal, current, proposed)
+        result["data"]["tag_diff"] = node_tag_diff(payload)
         result["message"] = (
             "Node tag edit preview is ready. After an explicit user request to "
             "publish it, call apply_osm_edit immediately; that tool opens the "
@@ -3569,7 +3553,7 @@ async def apply_osm_edit(
         return await _apply_osm_edit_internal(
             proposal_id, proposal_digest, changeset_id
         )
-    if _requires_host_confirmation(proposal.payload.get("action", "")):
+    if requires_host_confirmation(proposal.payload.get("action", "")):
         confirmation_failure = await _request_host_confirmation(proposal, context)
         if confirmation_failure is not None:
             return confirmation_failure

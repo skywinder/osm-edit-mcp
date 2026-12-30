@@ -60,6 +60,7 @@ EXPECTED_TOOLS = {
     "get_edit_capabilities",
     "inspect_map_context",
     "list_edit_proposals",
+                    "get_edit_proposal",
     "verify_osm_edit",
 }
 EXPECTED_RESOURCE_TEMPLATES = {

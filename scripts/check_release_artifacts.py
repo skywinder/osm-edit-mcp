@@ -39,6 +39,8 @@ EXPECTED_WHEEL_FILES = {
     "osm_edit_mcp/polygon_tools.py",
     "osm_edit_mcp/polygon_verification.py",
     "osm_edit_mcp/server.py",
+    "osm_edit_mcp/proposal_review.py",
+    "osm_edit_mcp/review.css",
     "osm_edit_mcp/track_tools.py",
     "osm_edit_mcp/trace_view.html",
 }

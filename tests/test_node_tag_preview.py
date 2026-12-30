@@ -604,3 +604,90 @@ async def test_tag_reconciliation_reads_the_approved_history_once_after_interrup
         "APPLIED" if expected_success else "RECONCILE_REQUIRED"
     )
     assert sum(r.method == "POST" for r in calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_reopen_tag_diff_in_text_and_script_free_html(node_client, monkeypatch):
+    import json
+    from src.osm_edit_mcp import edit_tools
+
+    monkeypatch.setattr(edit_tools, "_PROPOSAL_STORE", track_tools._PROPOSAL_STORE)
+    data = (
+        await preview(
+            tag_changes={
+                "name": "A <test> & B",
+                "shop": "bakery",
+                "amenity": None,
+                "addr:city": "Yerevan",
+            },
+            changeset_comment="A <review> & B",
+        )
+    )["data"]
+    track_tools._PROPOSALS.clear()
+    result = await edit_tools.get_edit_proposal(data["proposal_id"])
+    assert result["success"]
+    details = result["data"]
+    assert (
+        data["tag_diff"]
+        == details["tag_diff"]
+        == [
+            {"key": "amenity", "before": "restaurant", "after": None},
+            {"key": "name", "before": "Example", "after": "A <test> & B"},
+            {"key": "shop", "before": None, "after": "bakery"},
+        ]
+    )
+    assert details["proposal_digest"] == data["proposal_digest"]
+    assert details["operations"] == data["operations"]
+    assert details["status"] == "PREVIEWED"
+    page = track_tools.proposal_preview_resource(data["proposal_id"])
+    static = page.split("<script>")[0]
+    for text in (
+        "Before",
+        "After",
+        "Added",
+        "Removed",
+        "Changed",
+        "local knowledge",
+        "A &lt;test&gt; &amp; B",
+        "A &lt;review&gt; &amp; B",
+        "Coordinates unchanged",
+        "PREVIEWED",
+        "Expires",
+        data["proposal_digest"],
+        data["api_target"],
+        'role="img"',
+        'lang="en"',
+        'name="viewport"',
+    ):
+        assert text in static
+    assert "A <test>" not in page
+    assert len(node_client) == 1
+    stored = track_tools._PROPOSAL_STORE.get(data["proposal_id"])
+    with track_tools._PROPOSAL_STORE._connection() as db:
+        stored.payload["changeset_source"] = "altered after review"
+        db.execute("UPDATE proposals SET payload_json=?", (json.dumps(stored.payload),))
+    assert not (await edit_tools.get_edit_proposal(data["proposal_id"]))["success"]
+    with pytest.raises(ValueError, match="digest mismatch"):
+        track_tools.proposal_preview_resource(data["proposal_id"])
+
+
+@pytest.mark.asyncio
+async def test_reopen_expired_and_wrong_target_without_offering_apply(
+    node_client, monkeypatch
+):
+    from src.osm_edit_mcp import edit_tools
+
+    monkeypatch.setattr(edit_tools, "_PROPOSAL_STORE", track_tools._PROPOSAL_STORE)
+    data = (await preview())["data"]
+    monkeypatch.setattr(track_tools.time, "time", lambda: data["expires_at_unix"])
+    for item in (
+        (await edit_tools.list_edit_proposals(status="EXPIRED"))["data"][0],
+        (await edit_tools.get_edit_proposal(data["proposal_id"]))["data"],
+    ):
+        assert item["status"] == "EXPIRED"
+        assert item["preview_uri"] is None
+        assert "cannot be applied" in item["next_steps"][0]
+    monkeypatch.setattr(track_tools.config, "osm_use_dev_api", False)
+    result = await edit_tools.get_edit_proposal(data["proposal_id"])
+    assert not result["success"] and "different API target" in result["error"]
+    assert len(node_client) == 1

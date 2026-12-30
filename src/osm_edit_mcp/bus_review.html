@@ -7,7 +7,7 @@
 :root { color-scheme: light; font: 15px system-ui, sans-serif; color: #202b31; background: #f2f6f5 }
 * { box-sizing: border-box }
 body { margin: 0 }
-main { max-width: 1050px; margin: auto; padding: 20px }
+main { max-width: 1050px; margin: auto; padding: 20px; overflow-wrap: anywhere }
 h1 { margin: 0; font-size: 23px }
 h2 { font-size: 16px; margin: 0 0 8px }
 p { margin: 6px 0 12px }
@@ -18,6 +18,8 @@ svg [tabindex] { cursor: pointer }
 svg [tabindex]:focus { outline: none; filter: drop-shadow(0 0 3px #27383b) }
 aside { min-width: 0 }
 #choices { max-height: 310px; overflow: auto; display: grid; gap: 5px }
+:focus-visible { outline: 3px solid #0965a8; outline-offset: 2px }
+#choices button:focus-visible { outline-offset: -3px }
 button, select { border: 1px solid #9fb6b0; border-radius: 5px; padding: 7px 10px; background: #fff; color: inherit; font: inherit }
 select { width: 100%; margin: 4px 0 8px }
 button { text-align: left; cursor: pointer }
@@ -26,11 +28,12 @@ button[aria-pressed="true"] { border-color: #176351; background: #e1f0eb }
 #action, #restore { margin-top: 8px }
 #action { background: #185d4e; color: white; border-color: #185d4e }
 #summary { color: #385657 }
-#notice { min-height: 1.4em; color: #91400f }
+#notice { color: #91400f }
+#notice:empty { display: none }
 small { display: block; color: #536963; margin-top: 5px }
 details { margin-top: 12px }
 pre, output { display: block; white-space: pre-wrap; overflow-wrap: anywhere }
-@media (max-width: 620px) { #layout { grid-template-columns: 1fr } main { padding: 12px } }
+@media (max-width: 620px) { #layout { grid-template-columns: minmax(0, 1fr) } main { padding: 12px } }
 </style>
 <main>
   <h1 id="title">Bus route review</h1>
@@ -59,13 +62,40 @@ const get = id => document.getElementById(id);
 const map = document.querySelector('svg');
 const svgNS = 'http://www.w3.org/2000/svg';
 const state = {
-  arguments: null, data: null, previous: null, observation: null, selected: null,
+  input: null, arguments: null, data: null, previous: null, observation: null, selected: null,
   includedStops: new Set(), pending: null, requestId: 1,
 };
 const post = message => parent.postMessage({jsonrpc: '2.0', ...message}, '*');
 
 function unwrap(result) {
   return result?.structuredContent?.result ?? result?.structuredContent;
+}
+
+function reset(message) {
+  clearTimeout(state.pending?.timeout);
+  state.pending = state.input = state.arguments = state.data = state.previous = null;
+  state.observation = state.selected = null;
+  state.includedStops.clear();
+  get('layout').hidden = get('details').hidden = get('observation-label').hidden = true;
+  get('details').open = false;
+  map.replaceChildren();
+  get('choices').replaceChildren();
+  get('observation').replaceChildren();
+  get('observation').onchange = null;
+  for (const id of ['action', 'restore']) {
+    get(id).hidden = true;
+    get(id).onclick = null;
+  }
+  for (const id of ['action', 'restore', 'choice-title', 'selected', 'diff', 'details-title', 'notice']) {
+    get(id).textContent = '';
+  }
+  get('title').textContent = 'Bus route review';
+  get('summary').textContent = message;
+}
+
+function focusSelection() {
+  const button = [get('action'), get('restore')].find(item => !item.hidden && !item.disabled);
+  (button ?? get('choices').querySelector('[aria-pressed="true"]'))?.focus();
 }
 
 function coordinates(line) {
@@ -102,7 +132,7 @@ function draw(lines, marks, focusLines) {
       const [x, y] = project(feature.points[0]);
       node.setAttribute('cx', x);
       node.setAttribute('cy', y);
-      node.setAttribute('r', feature.active ? 8 : 5);
+      node.setAttribute('r', feature.active ? 10 : 7);
       node.setAttribute('fill', feature.color);
       node.setAttribute('stroke', 'white');
       node.setAttribute('stroke-width', '1.5');
@@ -151,10 +181,12 @@ function action(id, label, callback) {
   button.onclick = callback;
 }
 
+const count = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
+
 function showRoads(data) {
   get('title').textContent = 'Bus road matching';
-  get('summary').textContent = data.ordered_way_ids.length + ' road members · ' +
-    data.gaps.length + ' gaps · ' + data.ambiguous_point_indices.length + ' ambiguous observations';
+  get('summary').textContent = count(data.ordered_way_ids.length, 'road member') + ' · ' +
+    count(data.gaps.length, 'gap') + ' · ' + count(data.ambiguous_point_indices.length, 'ambiguous observation');
   get('choice-title').textContent = 'Road alternatives';
   const reviews = data.snap_reviews ?? [];
   const select = get('observation');
@@ -201,7 +233,7 @@ function showRoads(data) {
       const activate = () => {
         state.selected = candidate;
         render();
-        if (!get('action').hidden) get('action').focus();
+        focusSelection();
       };
       focus.push(points);
       alternatives.push({points, color: active || candidate.selected ? '#185d9d' : '#b45b18', active, label, activate});
@@ -239,7 +271,7 @@ function showStops(data) {
   const stops = Object.keys(stopGroups)
     .flatMap(group => data[group].map(row => ({row, group})))
     .sort((a, b) => a.row.part - b.row.part || a.row.along_m - b.row.along_m);
-  get('summary').textContent = stops.length + ' mapped visits · ' + data.part_count + ' route parts';
+  get('summary').textContent = count(stops.length, 'mapped visit') + ' · ' + count(data.part_count, 'route part');
   const marks = stops.map(({row, group}) => {
     const key = stopKey(row);
     const active = state.selected === key;
@@ -250,7 +282,7 @@ function showStops(data) {
     const activate = () => {
       state.selected = key;
       render();
-      if (!get('action').hidden) get('action').focus();
+      focusSelection();
     };
     choiceButton((state.includedStops.has(key) ? '✓ ' : '') + label, active, activate);
     if (active) {
@@ -351,10 +383,10 @@ function recalculate(name, args) {
   const timeout = setTimeout(() => {
     if (state.pending?.id !== id) return;
     state.pending = null;
-    get('notice').textContent = 'The host did not return a recalculation result.';
+    get('notice').textContent = 'Recalculation timed out. Showing the last successful result.';
     render();
   }, 90000);
-  state.pending = {id, args, timeout};
+  state.pending = {id, args, timeout, name};
   get('notice').textContent = 'Recalculating…';
   render();
   post({id, method: 'tools/call', params: {name, arguments: args}});
@@ -364,14 +396,26 @@ window.addEventListener('message', event => {
   if (event.source !== parent || event.data?.jsonrpc !== '2.0') return;
   const message = event.data;
   if (message.id === 1 && message.result) post({method: 'ui/notifications/initialized', params: {}});
-  if (message.method === 'ui/notifications/tool-input') state.arguments = message.params.arguments ?? null;
+  if (message.method === 'ui/notifications/tool-input') {
+    reset('Waiting for route data…');
+    state.input = message.params?.arguments ?? null;
+  }
+  if (message.method === 'ui/notifications/tool-cancelled') {
+    reset(message.params?.reason || 'Route review cancelled.');
+  }
   if (message.method === 'ui/notifications/tool-result') {
     const result = unwrap(message.params);
-    if (result?.data) {
-      state.data = result.data;
-      render();
-    } else {
-      get('summary').textContent = result?.detail || result?.message || 'Route data unavailable.';
+    const input = state.input;
+    reset(result?.detail || result?.message || 'Route data unavailable.');
+    const data = result?.data;
+    if (data?.candidate_geojson || data?.proposed_geojson ||
+        (result?.success && !message.params?.isError &&
+          (Array.isArray(data?.ordered_way_ids) || Array.isArray(data?.candidates)))) {
+      state.arguments = result.success && !message.params?.isError ? input : null;
+      state.data = data;
+      try { render(); } catch {
+        reset('Incomplete route data. Run the route review again.');
+      }
     }
   }
   if (state.pending && message.id === state.pending.id) {
@@ -379,7 +423,8 @@ window.addEventListener('message', event => {
     clearTimeout(pending.timeout);
     state.pending = null;
     const result = unwrap(message.result);
-    if (result?.success && result.data) {
+    const expected = pending.name === 'suggest_bus_route_stops' ? 'candidates' : 'ordered_way_ids';
+    if (!message.result?.isError && result?.success && Array.isArray(result.data?.[expected])) {
       state.arguments = pending.args;
       state.previous = state.data;
       state.data = result.data;
@@ -387,12 +432,15 @@ window.addEventListener('message', event => {
       get('notice').textContent = 'Recalculated.';
       get('details').open = true;
     } else {
-      get('notice').textContent = result?.detail || result?.message || message.error?.message || 'Recalculation failed.';
+      const reason = result?.detail || result?.message || message.error?.message || 'Recalculation failed.';
+      get('notice').textContent = reason + ' Showing the last successful result.';
     }
-    render();
+    try { render(); } catch {
+      reset('Incomplete recalculation data. Run the route review again.');
+    }
   }
   if (message.method === 'ui/resource-teardown') {
-    clearTimeout(state.pending?.timeout);
+    reset('Route review closed.');
     post({id: message.id, result: {}});
   }
 });

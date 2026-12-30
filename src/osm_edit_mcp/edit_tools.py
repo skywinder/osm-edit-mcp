@@ -14,10 +14,11 @@ from .http_client import (
     get_authenticated_client,
     get_public_client,
 )
+from .proposal_review import POI_CREATE_ACTIONS, overview, review_details
 from .proposal_store import TRANSIT_ACTIONS, StoredProposal, canonical_digest
 from .road_verification import verify_stored_upload
 from .token_store import load_oauth_token
-from .track_tools import _PROPOSAL_STORE, POI_CREATE_ACTIONS
+from .track_tools import _PROPOSAL_STORE
 from .valhalla import status as valhalla_status
 
 READ_ONLY = ToolAnnotations(
@@ -267,27 +268,35 @@ async def inspect_map_context(
 async def list_edit_proposals(
     status: Optional[str] = None, limit: int = 20
 ) -> Dict[str, Any]:
-    """List local proposal metadata without exposing raw GPX coordinates."""
-    proposals = _PROPOSAL_STORE.list(status=status, limit=limit)
+    """List local proposal status and next steps without raw GPX tracks.
+
+    Filter by PREVIEWED, AWAITING_APPROVAL, EXPIRED, SUPERSEDED, APPLYING,
+    RECONCILE_REQUIRED, APPLIED, FAILED or STALE. Open a saved edit with
+    get_edit_proposal before acting on it.
+    """
     return {
         "success": True,
-        "data": [
-            {
-                "proposal_id": proposal.proposal_id,
-                "status": proposal.status,
-                "proposal_digest": proposal.digest,
-                "created_at_unix": proposal.created_at,
-                "expires_at_unix": proposal.expires_at,
-                "api_target": proposal.api_target,
-                "osm_uid": proposal.osm_uid,
-                "changeset_id": proposal.changeset_id,
-                "action": proposal.payload.get("action"),
-                "summary": proposal.payload.get("summary"),
-                "preview_uri": f"ui://osm-edit/proposal/{proposal.proposal_id}",
-            }
-            for proposal in proposals
-        ],
+        "data": [overview(p) for p in _PROPOSAL_STORE.list(status=status, limit=limit)],
     }
+
+
+@profile_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+))
+async def get_edit_proposal(proposal_id: str) -> Dict[str, Any]:
+    """Reopen a saved proposal for the current API without uploading or approving it.
+
+    Read its status, source, warnings, exact proposed operations, before/after
+    node tag changes, digest and next steps. Includes proposed map coordinates
+    where relevant. This local snapshot does not recheck live OSM data.
+    """
+    proposal = _PROPOSAL_STORE.get(proposal_id, include_expired=True)
+    if proposal is None:
+        return {"success": False, "error": "Unknown proposal", "next_steps": ["Call list_edit_proposals."]}
+    try:
+        return {"success": True, "data": review_details(proposal)}
+    except ValueError as exc:
+        return {"success": False, "error": str(exc)}
 
 
 @profile_tool(annotations=READ_ONLY)
@@ -481,6 +490,7 @@ async def _reconcile_versioned_upload(proposal: StoredProposal) -> Dict[str, Any
 
 __all__ = [
     "get_edit_capabilities",
+    "get_edit_proposal",
     "inspect_map_context",
     "list_edit_proposals",
     "verify_osm_edit",

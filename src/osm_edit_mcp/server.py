@@ -11,6 +11,7 @@ from .app import app, mcp
 from .config import USER_AGENT, OSMConfig, config, logger, setup_logging
 from .edit_tools import (
     get_edit_capabilities,
+    get_edit_proposal,
     inspect_map_context,
     list_edit_proposals,
     verify_osm_edit,
@@ -181,6 +182,7 @@ __all__ = [
     "get_changeset_history",
     "get_current_user_info",
     "get_edit_capabilities",
+    "get_edit_proposal",
     "get_osm_elements_in_area",
     "get_osm_node",
     "get_osm_relation",
