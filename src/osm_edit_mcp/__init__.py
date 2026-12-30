@@ -1,13 +1,21 @@
-"""
-OSM Edit MCP Server
+"""OpenStreetMap editing and review tools for MCP."""
 
-A simple Model Context Protocol server for OpenStreetMap editing operations.
-"""
+from typing import TYPE_CHECKING, Any
 
 from ._version import __version__
 
-from .server import mcp
+if TYPE_CHECKING:
+    from .server import mcp
+
+
+def __getattr__(name: str) -> Any:
+    """Keep the public server import while allowing configuration-free --version."""
+    if name == "mcp":
+        from .server import mcp
+
+        return mcp
+    raise AttributeError(name)
+
 
 __author__ = "skywinder"
-
 __all__ = ["__version__", "mcp"]

@@ -82,7 +82,7 @@ dev = [
 ]
 
 [project.scripts]
-osm-edit-mcp = "osm_edit_mcp.server:main"
+osm-edit-mcp = "osm_edit_mcp.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/osm_edit_mcp"]

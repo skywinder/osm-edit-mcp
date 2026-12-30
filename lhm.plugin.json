@@ -2543,7 +2543,7 @@
     },
     {
       "name": "get_edit_capabilities",
-      "description": "Describe the active safety profile and optional local services.",
+      "description": "Report the active profile, authentication, confirmation policy and next steps.\n\n    Public search providers are checked for configuration only. Valhalla is\n    optional. A verified write identity alone does not authorize publication.\n    ",
       "inputSchema": {
         "properties": {},
         "title": "get_edit_capabilitiesArguments",

@@ -12,6 +12,14 @@ from .token_store import load_oauth_token
 WRITE_API_PERMISSION_NAMES = {"write_api", "allow_write_api"}
 
 
+def authentication_hint() -> str:
+    """Give an installed command for the configured OAuth realm only."""
+    if config.api_environment == "custom":
+        return "OAuth is disabled for custom targets. Select an official OSM API first."
+    flag = "--dev" if config.is_development_api else "--prod"
+    return f"Run 'uvx osm-edit-mcp auth {flag}' in your own terminal with the same environment."
+
+
 def _token_is_expired(token: Dict[str, Any]) -> bool:
     expires_at = token.get("expires_at")
     if expires_at is None:
@@ -89,6 +97,7 @@ async def verify_write_identity(client: Any) -> Dict[str, Any]:
 
 
 __all__ = [
+    "authentication_hint",
     "has_write_api_permission",
     "verify_write_identity",
     "_parse_identity",

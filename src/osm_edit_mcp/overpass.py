@@ -5,11 +5,10 @@ import time
 from collections import OrderedDict
 from copy import deepcopy
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlparse
 
 import httpx
 
-from .config import config
+from .config import config, provider_host
 from .discovery_errors import DiscoveryError, retry_after
 from .http_client import get_public_client
 
@@ -29,16 +28,7 @@ class OverpassExecutor:
         total_timeout: float = 35,
     ) -> None:
         self.endpoint = endpoint or config.osm_overpass_url
-        parsed = urlparse(self.endpoint)
-        if (
-            parsed.scheme not in ("https", "http")
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-        ):
-            raise ValueError(
-                "Overpass endpoint must be an HTTP(S) URL without credentials"
-            )
+        provider_host(self.endpoint)
         self.client_factory = client_factory
         self.sleep, self.wall_clock, self.clock = sleep, wall_clock, clock
         self.ttl, self.cache_size = ttl, cache_size

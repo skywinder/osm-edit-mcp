@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .app import mcp, profile_tool
 from .area_export import METADATA, export_geojson, export_xml
-from .auth import _parse_identity, _parse_permissions
+from .auth import _parse_identity, _parse_permissions, authentication_hint
 from .config import config, logger
 from .discovery_errors import DiscoveryError, failure
 from .discovery_models import (
@@ -322,13 +322,15 @@ async def check_authentication() -> Dict[str, Any]:
     Returns:
         Dictionary containing authentication status and user info
     """
+    if config.api_environment == "custom":
+        return {"success": False, "authenticated": False, "error": "OAuth disabled", "message": authentication_hint()}
     token_data = load_oauth_token()
     if not token_data or not token_data.get("access_token"):
         return {
             "success": False,
             "authenticated": False,
             "error": "No authentication token",
-            "message": "No OAuth token found. Run 'python oauth_auth.py' to authenticate.",
+            "message": "No OAuth token found. " + authentication_hint(),
         }
     try:
         async with get_authenticated_client() as client:
@@ -338,7 +340,7 @@ async def check_authentication() -> Dict[str, Any]:
                     "success": False,
                     "authenticated": False,
                     "error": f"API error: {details.status_code}",
-                    "message": "OSM rejected the OAuth token",
+                    "message": "OSM rejected the OAuth token. " + authentication_hint(),
                 }
             identity = _parse_identity(details.text)
             permissions_response = await client.get(

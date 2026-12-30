@@ -5,11 +5,10 @@ import time
 from collections import OrderedDict
 from copy import deepcopy
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlparse
 
 import httpx
 
-from .config import config
+from .config import config, provider_host
 from .discovery_errors import DiscoveryError, retry_after
 from .discovery_models import LocationCandidate
 from .http_client import get_public_client
@@ -32,18 +31,8 @@ class NominatimExecutor:
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
         self.endpoint = (endpoint or config.osm_nominatim_url).rstrip("/")
-        parsed = urlparse(self.endpoint)
-        if (
-            parsed.scheme not in ("https", "http")
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError(
-                "Nominatim endpoint must be an HTTP(S) base URL without credentials"
-            )
+        if endpoint is not None or config.osm_tool_profile != "road-inspection":
+            provider_host(self.endpoint, base=True)
         self.client_factory, self.clock, self.wall_clock = (
             client_factory,
             clock,

@@ -6,15 +6,21 @@ from typing import Any, Dict, List, Optional
 from defusedxml.ElementTree import fromstring as parse_xml
 from mcp.types import ToolAnnotations
 
-from .app import mcp, profile_tool
-from .auth import _token_is_expired, verify_write_identity
+from ._version import __version__
+from .app import DISCOVERY_TOOLS, ROAD_INSPECTION_TOOLS, mcp, profile_tool
+from .auth import _token_is_expired, authentication_hint, verify_write_identity
 from .config import config
 from .http_client import (
     describe_exception,
     get_authenticated_client,
     get_public_client,
 )
-from .proposal_review import POI_CREATE_ACTIONS, overview, review_details
+from .proposal_review import (
+    POI_CREATE_ACTIONS,
+    overview,
+    requires_host_confirmation,
+    review_details,
+)
 from .proposal_store import TRANSIT_ACTIONS, StoredProposal, canonical_digest
 from .road_verification import verify_stored_upload
 from .token_store import load_oauth_token
@@ -80,7 +86,71 @@ def _is_timestamp(value: Any) -> bool:
 
 @profile_tool(annotations=READ_ONLY)
 async def get_edit_capabilities() -> Dict[str, Any]:
-    """Describe the active safety profile and optional local services."""
+    """Report the active profile, authentication, confirmation policy and next steps.
+
+    Public search providers are checked for configuration only. Valhalla is
+    optional. A verified write identity alone does not authorize publication.
+    """
+    profile = config.osm_tool_profile
+    discovery = profile != "road-inspection"
+    providers, next_steps = config.provider_checks()
+    providers_valid = not next_steps
+    valhalla = (
+        {"status": "not_used"} if profile == "discovery" else await valhalla_status()
+    )
+    common = {
+        "version": __version__,
+        "tool_profile": profile,
+        "discovery_tools": sorted(DISCOVERY_TOOLS) if discovery else [],
+        "track_tools": sorted(ROAD_INSPECTION_TOOLS) if profile != "discovery" else [],
+        "providers": providers,
+        "provider_check": "configuration_only",
+        "next_steps": next_steps,
+        "valhalla": valhalla,
+        "valhalla_required": False,
+        "raw_write_tools_registered": config.direct_write_tools_enabled,
+    }
+    gpx_limits = {
+        "gpx_bytes": config.osm_track_max_file_bytes,
+        "gpx_raw_points": config.osm_track_max_points,
+    }
+    if profile != "full":
+        if profile == "discovery":
+            next_steps.append(
+                "Use resolve_location or search_nearby_places. OAuth is unnecessary."
+            )
+        else:
+            next_steps.append(
+                "Start with analyze_gpx_track. This profile cannot publish edits."
+            )
+            if not valhalla.get("available"):
+                next_steps.append(
+                    "Start local Valhalla only if you need match_track_selection."
+                )
+        return {
+            "success": True,
+            "data": {
+                **common,
+                "checks_passed": providers_valid,
+                "environment": "read-only",
+                "api_target": None,
+                "web_target": None,
+                "write_profile": "disabled",
+                "authentication": {
+                    "status": "not_required",
+                    "token_state": "not_checked",
+                },
+                "production_confirmation": {
+                    "required": False,
+                    "host_form_supported": None,
+                },
+                "safe_write_tools": [],
+                "bus_route_tools": [],
+                "proposal_tools": [],
+                "prompts": [],
+                "limits": {} if profile == "discovery" else gpx_limits,
+            },
+        }
     try:
         async with get_authenticated_client() as client:
             identity = await verify_write_identity(client)
@@ -93,7 +163,9 @@ async def get_edit_capabilities() -> Dict[str, Any]:
     except Exception as exc:
         authentication = {
             "status": "unavailable",
-            "error": describe_exception(exc),
+            "error": (
+                str(exc) if isinstance(exc, PermissionError) else type(exc).__name__
+            ),
         }
     token = load_oauth_token()
     expires_at = (token or {}).get("expires_at")
@@ -103,11 +175,30 @@ async def get_edit_capabilities() -> Dict[str, Any]:
         if token is None
         else "expired" if _token_is_expired(token) else "present"
     )
+    verified = authentication["status"] == "verified"
+    form = _host_supports_form()
+    auth_error = str(authentication.get("error", ""))
+    if verified:
+        next_steps.append(
+            "Review the API target, account and exact proposal before requesting publication."
+        )
+    elif authentication["token_state"] in {"missing", "expired"} or any(
+        text in auth_error for text in ("write_api", "HTTP 401", "HTTP 403")
+    ):
+        next_steps.append(authentication_hint())
+    else:
+        next_steps.append(
+            "Check OSM connectivity and write_api permission. Run check_authentication again."
+        )
+    if form is False:
+        next_steps.append(
+            "Use a host with MCP form elicitation for edits requiring confirmation."
+        )
     return {
         "success": True,
         "data": {
-            "version": config.mcp_server_version,
-            "tool_profile": config.osm_tool_profile,
+            **common,
+            "checks_passed": verified and providers_valid,
             "environment": config.api_environment,
             "api_target": config.current_api_base_url,
             "web_target": config.current_web_base_url,
@@ -116,8 +207,18 @@ async def get_edit_capabilities() -> Dict[str, Any]:
             "production_confirmation": {
                 "required": True,
                 "mechanism": "MCP elicitation bound to proposal SHA-256",
-                "host_form_supported": _host_supports_form(),
+                "host_form_supported": form,
             },
+            "host_confirmation_required": {
+                "roads_and_node_tags": requires_host_confirmation("node_tag_update"),
+                "poi_and_transit": True,
+            },
+            "proposal_tools": [
+                "list_edit_proposals",
+                "get_edit_proposal",
+                "verify_osm_edit",
+            ],
+            "prompts": [prompt.name for prompt in await mcp.list_prompts()],
             "safe_write_tools": [
                 "preview_bus_route_master",
                 "preview_bus_route_master_update",
@@ -147,21 +248,11 @@ async def get_edit_capabilities() -> Dict[str, Any]:
                 "apply_osm_edit",
                 "verify_osm_edit",
             ],
-            "track_tools": [
-                "analyze_gpx_track",
-                "create_track_selection",
-                "compare_track_selections",
-                "match_track_selection",
-                "suggest_track_road_candidates",
-            ],
-            "raw_write_tools_registered": config.direct_write_tools_enabled,
             "limits": {
-                "gpx_bytes": config.osm_track_max_file_bytes,
-                "gpx_raw_points": config.osm_track_max_points,
+                **gpx_limits,
                 "proposal_ttl_seconds": config.osm_track_proposal_ttl_seconds,
                 "local_changeset_elements": config.max_changeset_size,
             },
-            "valhalla": await valhalla_status(),
         },
     }
 
@@ -280,9 +371,14 @@ async def list_edit_proposals(
     }
 
 
-@profile_tool(annotations=ToolAnnotations(
-    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
-))
+@profile_tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    )
+)
 async def get_edit_proposal(proposal_id: str) -> Dict[str, Any]:
     """Reopen a saved proposal for the current API without uploading or approving it.
 
@@ -292,7 +388,11 @@ async def get_edit_proposal(proposal_id: str) -> Dict[str, Any]:
     """
     proposal = _PROPOSAL_STORE.get(proposal_id, include_expired=True)
     if proposal is None:
-        return {"success": False, "error": "Unknown proposal", "next_steps": ["Call list_edit_proposals."]}
+        return {
+            "success": False,
+            "error": "Unknown proposal",
+            "next_steps": ["Call list_edit_proposals."],
+        }
     try:
         return {"success": True, "data": review_details(proposal)}
     except ValueError as exc:
