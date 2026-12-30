@@ -11,7 +11,11 @@ from . import track_tools
 from .app import profile_tool
 from .auth import verify_write_identity
 from .config import config
-from .http_client import describe_exception, get_authenticated_client
+from .http_client import (
+    describe_exception,
+    get_element_version,
+    get_authenticated_client,
+)
 from .node_tools import _text as validate_osm_text
 from .transit_apply import read_route_parents
 from .transit_data import element_tags, fetch_route_objects
@@ -269,12 +273,8 @@ async def verify_split_diff(
     try:
         for way, row in _read_diff(payload, diff_results):
             ref = row["new_id"]
-            response = await client.get(f"{config.current_api_base_url}/way/{ref}")
-            response.raise_for_status()
-            root = parse_xml(response.text)
-            if root.tag != "osm" or len(root) != 1:
-                raise ValueError("Expected one OSM way in the split readback")
-            _check_way(root[0], way, row, changeset_id, payload["split_osm_uid"])
+            element = await get_element_version(client, "way", ref, row["new_version"])
+            _check_way(element, way, row, changeset_id, payload["split_osm_uid"])
             verified.append({**row, "url": f"{config.current_web_base_url}/way/{ref}"})
     except Exception as exc:
         return {

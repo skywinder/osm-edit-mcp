@@ -98,7 +98,8 @@ class SplitOSM:
                 200, content=ET.tostring(self.downloads[path.split("/")[-2]])
             )
         elif "/way/" in path:
-            ref = int(path.split("/")[-1])
+            ref = int(path.split("/")[-2])
+            assert path.endswith("/" + self.ways[ref].get("version"))
             if self.hide_created and ref != 7:
                 return httpx.Response(503)
             root.append(self.ways[ref])

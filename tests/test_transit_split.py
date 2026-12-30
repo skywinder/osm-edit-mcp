@@ -64,7 +64,10 @@ class SplitAPI:
                 maximum_elements=str(self.max_changes),
             )
         elif path.startswith("way/"):
-            root.append(self.readback[int(path.split("/")[-1])])
+            _, ref, version = path.split("/")
+            item = self.readback[int(ref)]
+            assert item.get("version") == version
+            root.append(item)
         else:
             raise AssertionError(path)
         return httpx.Response(200, content=ET.tostring(root))
@@ -174,6 +177,11 @@ async def test_recovery_and_exact_split_readback(network):
         assert (await split.verify_split_diff(c, payload, rows[::-1], 81))[
             "status"
         ] == "verified"
+        assert api.calls[-3:] == [
+            ("GET", "way/77/4"),
+            ("GET", "way/201/1"),
+            ("GET", "way/202/1"),
+        ]
         assert (await split.verify_split_diff(c, payload, rows[:-1], 81))[
             "status"
         ] == "verification_incomplete"

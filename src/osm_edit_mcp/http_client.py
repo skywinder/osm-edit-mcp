@@ -1,10 +1,12 @@
 """HTTP client factories and outbound-query helpers."""
 
 from typing import Any
+from xml.etree.ElementTree import Element
 
 import httpx
 from anyio import CapacityLimiter
 from anyio.lowlevel import RunVar
+from defusedxml.ElementTree import fromstring as parse_xml
 
 from .config import (
     DEVELOPMENT_API_BASE_URL,
@@ -74,6 +76,36 @@ def get_public_client() -> httpx.AsyncClient:
         headers={"User-Agent": USER_AGENT},
         timeout=PUBLIC_API_TIMEOUT,
     )
+
+
+async def get_element_version(
+    client: Any, kind: str, element_id: int, version: int
+) -> Element:
+    """Fetch only the uploaded version, even after later edits or undeletions."""
+    if (
+        kind not in ("node", "way", "relation")
+        or type(element_id) is not int
+        or element_id <= 0
+        or type(version) is not int
+        or version <= 0
+    ):
+        raise ValueError("Expected a valid OSM element and version")
+    response = await client.get(
+        f"{config.current_api_base_url}/{kind}/{element_id}/{version}"
+    )
+    if response.status_code != 200:
+        raise ValueError(f"Historical readback returned HTTP {response.status_code}")
+    root = parse_xml(response.text)
+    if (
+        root.tag != "osm"
+        or len(root) != 1
+        or root[0].tag != kind
+        or root[0].get("id") != str(element_id)
+        or root[0].get("version") != str(version)
+    ):
+        raise ValueError(f"Expected exactly {kind} {element_id} version {version}")
+    element: Element = root[0]
+    return element
 
 
 def describe_exception(exc: Exception) -> str:

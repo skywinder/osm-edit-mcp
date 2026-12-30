@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Sequence
 from defusedxml.ElementTree import fromstring as parse_xml
 
 from .config import config
-from .http_client import describe_exception
+from .http_client import describe_exception, get_element_version
 
 
 def _coordinate(value: Any, limit: int) -> Decimal:
@@ -160,17 +160,7 @@ async def verify_node_create(
         "verification_error": None,
     }
     try:
-        response = await client.get(f"{config.current_api_base_url}/node/{node_id}")
-        if response.status_code != 200:
-            raise ValueError(
-                f"Created node readback failed with HTTP {response.status_code}"
-            )
-        root = parse_xml(response.text)
-        if root.tag != "osm" or len(root) != 1 or root[0].tag != "node":
-            raise ValueError(
-                "Node readback must contain exactly one node in an osm root"
-            )
-        element = root[0]
+        element = await get_element_version(client, "node", node_id, 1)
         record["actual_version"] = int(element.get("version", "0"))
         _validate_node(element, expected, node_id, changeset_id, require_visible=True)
     except Exception as exc:

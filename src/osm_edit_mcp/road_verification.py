@@ -3,10 +3,8 @@
 from decimal import Decimal
 from typing import Any, Sequence
 
-from defusedxml.ElementTree import fromstring as parse_xml
-
 from .config import config
-from .http_client import describe_exception
+from .http_client import describe_exception, get_element_version
 from .node_create_verification import _coordinate, _exact_tags, _positive_id
 from .proposal_store import StoredProposal, canonical_digest
 
@@ -255,18 +253,9 @@ async def verify_versioned_upload(
                 **row,
                 "url": f"{config.current_web_base_url}/{kind}/{element_id}",
             }
-            response = await client.get(
-                f"{config.current_api_base_url}/{kind}/{element_id}/{version}"
-            )
-            if response.status_code != 200:
-                raise ValueError(
-                    f"Historical readback returned HTTP {response.status_code}"
-                )
-            root = parse_xml(response.text)
-            if root.tag != "osm" or len(root) != 1:
-                raise ValueError("Expected exactly one historical OSM element")
+            element = await get_element_version(client, kind, element_id, version)
             outcome = _verify_element(
-                root[0], action, expected, row, mapping, changeset_id, version
+                element, action, expected, row, mapping, changeset_id, version
             )
             verified.append(
                 {
