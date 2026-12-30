@@ -13,7 +13,7 @@ not. Environment values are strings.
 ```json
 {
   "command": "uvx",
-  "args": ["--from", "osm-edit-mcp==0.2.2", "osm-edit-mcp"],
+  "args": ["--from", "osm-edit-mcp==0.9.0", "osm-edit-mcp"],
   "env": {"OSM_TOOL_PROFILE": "discovery"}
 }
 ```
@@ -137,6 +137,13 @@ Nominatim service. URLs must be HTTP(S) without credentials. Update a stale
   provider/gateway with an aggregate limit. Public services suit small interactive
   use; do not use them for autocomplete, bulk POI harvesting or as the sole
   backend of a broadly distributed application.
+
+In the full profile, `validate_coordinates` shares the configured Nominatim
+endpoint, cache, request limiter and cooldown. Set `reverse_geocode=false`
+to check coordinate ranges locally without a lookup. If a lookup fails,
+`data.location_error` carries the failure and `data.is_valid` still reports
+the local check. Discovery errors include `error_details.code`,
+`error_details.retryable`, `error_details.retry_after_seconds` and `next_steps`.
 
 ## Compatibility
 

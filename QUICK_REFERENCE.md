@@ -10,6 +10,11 @@ Configure the MCP client to launch the package directly:
 uvx osm-edit-mcp
 ```
 
+Start a terminal check with `uvx osm-edit-mcp doctor`. Set
+`OSM_TOOL_PROFILE=discovery` for place search, `road-inspection` for GPX
+inspection, or `full` for the review and editing workflow. The package
+defaults to `full` on the development API.
+
 ### Local development checkout
 
 ```bash
@@ -39,7 +44,10 @@ uv run python status_check.py
    OSM_DEV_CLIENT_SECRET=your_secret
    ```
 4. Export `OSM_EDIT_MCP_ENV_FILE="$PWD/.env"` and run
-   `uv run python oauth_auth.py --dev` from the development checkout.
+   `uvx osm-edit-mcp auth --dev` in a visible local terminal. After approving
+   in the browser, copy the address from the localhost callback into that
+   terminal's hidden prompt. A connection error at localhost is expected.
+   Keep the URL private. Use a separate app and file for `auth --prod`.
 
 ## 🛠️ Common Commands
 
@@ -48,7 +56,8 @@ uv run python status_check.py
 | Configure in MCP client | Server runs via client (see setup below) |
 | `uvx osm-edit-mcp` | Run the released MCP package over stdio |
 | `uv run python status_check.py` | Check configuration |
-| `uv run python oauth_auth.py` | Authenticate with OSM |
+| `uvx osm-edit-mcp auth --dev` | Authenticate with the development API |
+| `uvx osm-edit-mcp doctor --strict` | Require valid provider addresses and verified write access in the full profile |
 | `uv run python test_comprehensive.py` | Run the dev-API integration suite |
 
 ### Understanding MCP Servers
@@ -80,12 +89,12 @@ get_place_info("Central Park, New York")
 
 ### Validate Coordinates
 ```python
-validate_coordinates(51.5074, -0.1278)
+validate_coordinates(51.5074, -0.1278, reverse_geocode=False)
 ```
 
 ### Search by Text
 ```python
-search_osm_elements("coffee shop", "node")
+search_osm_elements("coffee", "node", lat=51.5074, lon=-0.1278, radius_meters=500)
 ```
 
 ### Add or Realign a Road from GPX
@@ -108,15 +117,21 @@ preview_track_road_edit(
     changeset_comment="Add surveyed track",
     changeset_source="survey",
 )
-# Review GeoJSON, warnings, element counts, and the complete digest before calling:
-apply_osm_edit(proposal_id="...", proposal_digest="...")
+# Review GeoJSON, warnings, element counts and the complete digest.
+get_edit_proposal(proposal_id="<proposal_id>")
 ```
 
 For existing roads use `action="update"`, omit `tags`, and provide the explicitly
 selected ordered `target_way_ids`. One segment is handled per preview. After an
 explicit request to publish the reviewed proposal, call `apply_osm_edit`
-immediately without another chat question. The tool's MCP-host elicitation is
-the single final confirmation of that exact proposal digest.
+with the exact ID and full digest. The default host form is mandatory in
+production. On development, check the preview's `confirmation_required`.
+
+### Recover after a disconnect
+
+Use `list_edit_proposals()`, `get_edit_proposal(proposal_id=...)` and
+`verify_osm_edit(proposal_id=...)` on the original API. Never repeat an
+uncertain upload. [Status guide](docs/README.md#reopen-a-saved-proposal)
 
 Crop a long history export to the one surveyed path first. On macOS, use JOSM to
 compare the GPX with OSM, gpx.studio to crop/split, GPXSee for quick GPX/KML
@@ -151,7 +166,7 @@ Coverage by category:
 
 | Problem | Solution |
 |---------|----------|
-| 401 Error | `uv run python oauth_auth.py` |
+| 401 Error | Check the target with `doctor`, then run `uvx osm-edit-mcp auth --dev` or `--prod` for that account |
 | Import Error | `uv sync --locked --extra dev` |
 | No dotenv configuration | `install -m 600 .env.example .env && export OSM_EDIT_MCP_ENV_FILE="$PWD/.env"` |
 | Tests fail | Check internet connection |

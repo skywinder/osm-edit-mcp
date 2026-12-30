@@ -4,7 +4,12 @@
 or road-edit preview. The Python package does **not** bundle the Valhalla service
 or routing tiles. Without it, skip matching and call
 `suggest_track_road_candidates(selection_id=...)` directly. Candidate search
-uses the selected OSM API, not Valhalla's tiles.
+uses Overpass in road inspection or the selected OSM API in the full profile.
+
+Selections longer than 5,000 points are sampled evenly with both endpoints
+retained. `matched_percent` measures the requested observations. The endpoints
+of `unmatched_spans` use zero-based indices in the original selection. The
+server cannot infer matches for observations that were skipped.
 
 ## Set up the optional service
 
@@ -30,13 +35,14 @@ uses the selected OSM API, not Valhalla's tiles.
    ```
 
 The server reads these environment variables directly; it does not implicitly
-load a copied `.env`. If using the source OAuth workflow, opt into the private
+load a copied `.env`. For the packaged OAuth workflow, opt into the private
 file with `OSM_EDIT_MCP_ENV_FILE` as described in the README.
 
 ## Verify and troubleshoot
 
-- Call `get_edit_capabilities`: `valhalla.available=false` means matching is
-  unavailable, not that the rest of the GPX workflow cannot run.
+- Run `uvx osm-edit-mcp doctor` with your GPX profile, or call
+  `get_edit_capabilities` in the full profile. When `valhalla.available=false`,
+  skip map matching and continue with candidate inspection.
 - Analyze a local GPX, select one continuous segment, and call
   `match_track_selection` for that selection. Review unmatched spans and
   coverage warnings. Start with a non-sensitive test track.

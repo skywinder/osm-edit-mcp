@@ -54,6 +54,24 @@ uv run pytest tests/test_config.py
 uv run python test_comprehensive.py
 ```
 
+### Browser checks for interactive reviews
+
+The self-contained host fixture exercises the bus and trace resources with
+synthetic data. From the repository root, serve only the fixture and its two
+resources on loopback.
+
+```sh
+preview_dir="$(mktemp -d)"
+mkdir -p "$preview_dir/tests/browser" "$preview_dir/src/osm_edit_mcp"
+cp tests/browser/review.html "$preview_dir/tests/browser/"
+cp src/osm_edit_mcp/bus_review.html src/osm_edit_mcp/trace_view.html "$preview_dir/src/osm_edit_mcp/"
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$preview_dir"
+```
+
+Open <http://127.0.0.1:8765/tests/browser/review.html> and check for a
+passing result. This covers narrow layouts, keyboard selection, stale results
+and cancellation. Stop the temporary server with Ctrl+C when finished.
+
 ### Code Quality Tools
 
 ```bash

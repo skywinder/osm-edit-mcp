@@ -4,30 +4,38 @@
 [![PyPI](https://img.shields.io/pypi/v/osm-edit-mcp.svg)](https://pypi.org/project/osm-edit-mcp/)
 [![CI](https://github.com/skywinder/osm-edit-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/skywinder/osm-edit-mcp/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/pypi/pyversions/osm-edit-mcp.svg)](https://pypi.org/project/osm-edit-mcp/)
-[![License](https://img.shields.io/pypi/l/osm-edit-mcp.svg)](LICENSE)
+[![License](https://img.shields.io/pypi/l/osm-edit-mcp.svg)](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/LICENSE)
 
-Find places in OpenStreetMap, preview POI nodes and four-sided polygons, and review road edits from your local GPX surveys
-through an MCP-compatible assistant.
+Use an MCP assistant to find places in OpenStreetMap, compare GPX surveys
+and review edits to points of interest, roads and bus routes.
 
-**Alpha, review-first:** nothing is edited automatically. Road changes need an
-authenticated OSM account, an exact preview and one final MCP-host confirmation.
-The safe profile also supports [reviewed POI node creation](docs/reviewed-node-creation.md)
-with duplicate inspection and exact coordinate/tag readback. False matches can
-be resolved with evidence in `review_node_create_duplicates`; its new proposal
-revision still requires that final confirmation before upload.
-For a POI with known boundaries, [reviewed four-sided polygons](docs/reviewed-poi-polygons.md)
-create a closed OSM way with tags on the area and can explicitly replace an
-isolated POI node in the same upload.
+**Alpha.** The default editing workflow saves a proposal for review. Before
+publication, check its API, account, source and exact changes. Production
+requires a human confirmation in the MCP host bound to the full proposal digest.
 
-Compare up to ten GPX selections in the read-only
-road inspection profile. Inspect distances between traces and keep track of
-the ones you exclude. [GPX comparison guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.8.1/docs/README.md#read-only-road-inspection)
+## Choose a profile
 
-To map a bus route, compare nearby road segments in iD, replay the mapper's
-choice and find existing stops in travel order. Compare the independently
-observed return journey, update an existing direction in place, and review platform lines, areas and
-stop areas. Group reviewed directions into a bus route master or update an existing one.
-[Bus mapping guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.8.1/docs/bus-routes.md) · [Dushanbe example](https://github.com/skywinder/osm-edit-mcp/tree/v0.8.1/examples/dushanbe-bus-1)
+| Task | `OSM_TOOL_PROFILE` | Getting started |
+| --- | --- | --- |
+| Find nearby places | `discovery` | Three search tools. No account required. |
+| Compare GPX surveys and inspect public roads | `road-inspection` | Five read-only tools. Keep tracks local and send only a search bounding box to Overpass. [GPX comparison guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/README.md#read-only-road-inspection) |
+| Review POIs, roads or transit | `full` (default) | Start with the development sandbox. Saving an uploadable proposal requires OAuth. [Editing setup](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/MCP_CLIENT_SETUP.md#editing-authentication) |
+
+## Review an edit
+
+The full profile offers guided prompts for POIs, GPX roads and directional
+bus routes. Each prompt stops at a preview. Try asking your assistant to
+review the opening hours of an existing café using an on-site observation.
+
+Reopen a saved edit with `get_edit_proposal(proposal_id=...)`. You can
+inspect the before/after tag table, blocking issues and exact operations
+even when your host has no map viewer. Use `verify_osm_edit` if a connection
+drops during publication. Never upload again to check what happened.
+[Proposal states and recovery](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/README.md#reopen-a-saved-proposal)
+
+- [POI nodes](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/reviewed-node-creation.md), [tag updates](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/reviewed-node-tag-edits.md) and [four-sided polygons](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/reviewed-poi-polygons.md) support exact readback. Resolve potential duplicates using independent evidence and review each new revision.
+- Compare up to ten GPX selections, inspect their separation and record which traces to exclude.
+- Review ordered bus stops, roads, return journeys, stop areas and route masters. [Bus mapping guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/bus-routes.md) · [Dushanbe example](https://github.com/skywinder/osm-edit-mcp/tree/v0.9.0/examples/dushanbe-bus-1)
 
 For POI edits, the server guides assistants to use specific, verifiable OSM tags
 instead of promotional or redundant descriptions. For example, juice
@@ -72,7 +80,7 @@ Try asking your assistant:
 Clients with a configuration form: command **`uvx`**, argument
 **`osm-edit-mcp`**, environment **`OSM_TOOL_PROFILE=discovery`**.
 If the client cannot find `uvx`, use its absolute path. See
-[client setup](docs/MCP_CLIENT_SETUP.md) or [Hermes setup](docs/HERMES_SETUP.md).
+[client setup](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/MCP_CLIENT_SETUP.md) or [Hermes setup](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/HERMES_SETUP.md).
 
 You can also start the server from a terminal:
 
@@ -84,7 +92,12 @@ It waits for an MCP client; it is **not an interactive terminal app or website**
 The bare command uses the default full profile, unlike the discovery-only
 configuration above.
 
-## GPX and editing: what else needs setup?
+For a one-shot check, run `uvx osm-edit-mcp doctor` with your client's
+environment. The report lists relevant tools, services and next steps.
+Add `--strict` to require valid provider URLs and, in the full profile,
+verified write access. This check never uploads edits.
+
+## GPX and editing setup
 
 Keep the same command and args; replace the server's `env` above with:
 
@@ -101,9 +114,9 @@ Reconnect, then call `get_edit_capabilities` to check the selected API and
 authentication status. This enables GPX tools and the review-first workflow on
 the **development sandbox**; it does not log you in or authorize an edit.
 
-**To make edits:** register a development OSM OAuth app and authenticate it with
-the packaged `osm-edit-mcp auth --dev` command, following the
-[authentication guide](docs/MCP_CLIENT_SETUP.md#editing-authentication).
+To make edits, register a development OSM OAuth app and authenticate it with
+the packaged `uvx osm-edit-mcp auth --dev` command, following the
+[authentication guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/MCP_CLIENT_SETUP.md#editing-authentication).
 Keep credentials in a private file, not in this JSON or chat. Once the guide's
 private file contains the profile/API settings, replace `env` with only
 `OSM_EDIT_MCP_ENV_FILE` pointing to that file; do not leave conflicting settings
@@ -114,27 +127,27 @@ acceptance first, and an MCP host that supports confirmation (elicitation).
 | What you want to do | What to configure, and why |
 | --- | --- |
 | Inspect a GPX and preview a selected section | No OAuth. Set `OSM_TRACK_IMPORT_DIR` to your private GPX folder, or supply inline GPX XML. |
-| Compare GPX surveys with roads on the real map | Choose the read-only `road-inspection` profile. It returns candidate geometry from production without OAuth. [Road inspection setup](docs/README.md#read-only-road-inspection) |
+| Compare GPX surveys with roads on the real map | Choose the read-only `road-inspection` profile. It returns candidate geometry from production without OAuth. [Road inspection setup](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/README.md#read-only-road-inspection) |
 | Find candidate roads while editing | The `full` profile uses the configured editing API. The development sandbox has its own map and object IDs. |
 | Preview a road-edit diff | Set up OSM OAuth: the proposal is bound to your account and API target even before any write. |
-| Apply an edit | After an explicit publish request, call `apply_osm_edit` immediately. Its MCP elicitation is the single final digest confirmation; do not add another chat question. |
+| Apply an edit | After an explicit publish request, call `apply_osm_edit` immediately. Production always requires one final confirmation in the host. Keep the same default on development. |
 | Optionally match a track to a routing graph | Run local Valhalla with regional routing tiles. Skip this if you do not need matching; nothing installs it automatically. |
 
 A selected-track preview is **not** an OSM edit proposal. Start with the
-[working GPX example](docs/README.md#try-a-local-preview-without-oauth-or-valhalla).
-Before editing, follow the [OAuth and production guide](docs/MCP_CLIENT_SETUP.md#editing-authentication).
+[working GPX example](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/README.md#try-a-local-preview-without-oauth-or-valhalla).
+Before editing, follow the [OAuth and production guide](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/MCP_CLIENT_SETUP.md#editing-authentication).
 Never treat one GPS trace as ground truth.
 
 ## Detailed guides
 
-[Use cases and MCP call examples](docs/use-cases.md) ·
-[Full guide and examples](docs/README.md) ·
-[Nearby search](docs/NEARBY_SEARCH.md) ·
-[Optional Valhalla](docs/VALHALLA.md) ·
-[Troubleshooting](docs/MCP_TROUBLESHOOTING.md) ·
-[Changelog](CHANGELOG.md)
+[Use cases and MCP call examples](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/use-cases.md) ·
+[Full guide and examples](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/README.md) ·
+[Nearby search](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/NEARBY_SEARCH.md) ·
+[Optional Valhalla](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/VALHALLA.md) ·
+[Troubleshooting](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/docs/MCP_TROUBLESHOOTING.md) ·
+[Changelog](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/CHANGELOG.md)
 
 ## Contributing and license
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE).
+[Contributing](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/CONTRIBUTING.md) · [Security](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/SECURITY.md) · [MIT license](https://github.com/skywinder/osm-edit-mcp/blob/v0.9.0/LICENSE).
 OSM edits must also follow community guidelines and source-licensing requirements.

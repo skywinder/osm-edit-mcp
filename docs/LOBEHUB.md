@@ -17,9 +17,10 @@ The Score page's "Includes At Least One Skill" label refers to MCP **tools**
 (`toolsCount`), not an extra `SKILL.md` file. Published version 0.2.1's
 safe/default profile provides 28 tools, two resource templates, and one review
 prompt. Its production safe profile provides 27 tools because a
-development-only tool is omitted. Version 0.2.2 adds three discovery tools;
-the checked-in manifest declares 31 tools (30 in production). A new package
-release does not automatically update the live marketplace listing.
+development-only tool is omitted. Version 0.2.2 added three discovery tools.
+The 0.9.0 manifest declares 48 tools for full, safe development mode
+(47 for production), two resources, three templates and three review prompts.
+A package release does not automatically update the live marketplace listing.
 
 Resource templates belong in the manifest's `resources` array with their
 standard `uriTemplate` field. They are not concrete `resources/list` entries.

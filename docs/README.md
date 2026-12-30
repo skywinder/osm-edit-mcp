@@ -61,12 +61,12 @@ for categories, exact filters, distance caveats, migration examples and transpor
 ### Read-only road inspection
 
 To compare GPX tracks and inspect mapped roads, add this stdio server entry
-and reconnect your MCP host. The first launch installs version 0.8.1 from PyPI.
+and reconnect your MCP host. The first launch installs version 0.9.0 from PyPI.
 
 ```json
 {
   "command": "uvx",
-  "args": ["--from", "osm-edit-mcp==0.8.1", "osm-edit-mcp"],
+  "args": ["--from", "osm-edit-mcp==0.9.0", "osm-edit-mcp"],
   "env": {"OSM_TOOL_PROFILE": "road-inspection"}
 }
 ```
@@ -141,10 +141,44 @@ checks the live API target, account and permissions without authorizing an edit.
 See [MCP client setup](MCP_CLIENT_SETUP.md) for the functional diagnostic
 helper and [Hermes setup](HERMES_SETUP.md) for Hermes-specific commands.
 
-MCP hosts can also start the guided `review_gpx_road_edit` prompt with a local
-GPX path and edit goal. It requires explicit segment and target choices, builds
-a non-writing preview, and stops at review of the complete proposal digest. It
-never calls `apply_osm_edit`.
+Hosts that support prompts can guide a review without publishing anything.
+Use `review_poi_edit` to distinguish a new object from an update,
+`review_gpx_road_edit` to select a surveyed segment and target, or
+`review_bus_route` to inspect one direction with `prepare_upload=false`.
+The last option returns a public-data preview without an uploadable proposal ID.
+
+## Reopen a saved proposal
+
+Use the original full-profile server and proposal database. These MCP calls
+read local state and work across restarts.
+
+```text
+list_edit_proposals(limit=10)
+get_edit_proposal(proposal_id="<proposal_id>")
+```
+
+Check the account, API, source, operations, warnings, expiry and complete
+digest. A node tag edit includes `tag_diff` with before and after values.
+A null value means that the key is absent on that side. In a resource-capable
+host, open `preview_uri` to see the same review with a map. The snapshot
+can contain coordinates and source information. Keep it private. It does
+not fetch current OSM versions or grant permission to publish.
+
+| Status | Next action |
+| --- | --- |
+| `PREVIEWED`, `AWAITING_APPROVAL` | Resolve blockers first. Only request apply for the exact revision the user has reviewed and explicitly asked to publish. |
+| `SUPERSEDED` | Follow `superseded_by` and review that proposal's own digest. |
+| `EXPIRED`, `STALE`, `FAILED` | Inspect the current map and create a fresh preview when appropriate. Expired rows have no active preview URI. |
+| `APPLYING` | Wait for the uploader. If it stopped, call `verify_osm_edit` on the original ID. |
+| `RECONCILE_REQUIRED` | Check the linked changeset and call `verify_osm_edit` with the original account and API. Never repeat the upload. |
+| `APPLIED` | Inspect the receipt and use `verify_osm_edit` to check the upload again. |
+
+For road and node tag uploads, verification checks each returned ID and
+version against OSM history, including its changeset. Later edits may change
+the current map. If a response was lost before the server saved a usable
+mapping, or historical evidence conflicts, review the original changeset
+manually. A successful readback proves the edit reached OSM. Check whether
+the changeset is closed separately after an interruption.
 
 ## Review workflow
 
@@ -176,7 +210,7 @@ Read the returned `data.preview_uri` with the MCP client's `resources/read`, or
 inspect the returned `data.geojson` if the host cannot display the resource.
 Stop here: this previews the selected track, **not an OSM road-edit diff**. It
 needs no OSM credentials, Valhalla service, or OSM API request. A road-edit
-proposal in step 4 requires OAuth; applying it opens one final confirmation.
+proposal in step 4 requires OAuth. The default apply workflow opens one final confirmation.
 
 ### 1. Analyze the track
 
@@ -319,6 +353,11 @@ An empty or incomplete response, a failed readback or an uncertain upload
 leaves the proposal in `RECONCILE_REQUIRED`. Inspect the linked changeset
 before taking further action. Repeating the apply call cannot send it again.
 
+On development, `OSM_REQUIRE_HOST_CONFIRMATION=false` can disable the form
+for road and node tag edits through `apply_osm_edit`. The preview reports
+`confirmation_required`. POI creation, transit and production still require
+the form. The development-only `apply_track_road_edit` also retains its form.
+
 ### 6. Verify
 
 ```text
@@ -353,7 +392,7 @@ Apply rechecks the account, permissions and map versions before a confirmed uplo
 
 Follow [editing authentication](MCP_CLIENT_SETUP.md#editing-authentication)
 for separate development/production OAuth apps, private configuration files,
-the source-only OAuth helper, keyring storage and live identity checks.
+the packaged OAuth command, keyring storage and live identity checks.
 Do not overwrite an existing private configuration or send secrets/callbacks
 through chat. The package does not implicitly load a copied `.env`.
 
@@ -385,11 +424,14 @@ Review and editing:
 - `preview_node_tag_edit`
 - `apply_osm_edit`
 - `list_edit_proposals`
+- `get_edit_proposal`
 - `verify_osm_edit`
 
-Guided prompt:
+Guided prompts
 
 - `review_gpx_road_edit(gpx_path, edit_goal)`
+- `review_poi_edit(location, edit_goal, evidence)`
+- `review_bus_route(route, direction, evidence)`
 
 ## Development
 

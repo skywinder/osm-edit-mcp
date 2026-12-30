@@ -62,7 +62,7 @@ only; wrappers that print banners to stdout will break initialization.
 
 ## The wrong tools appear
 
-Call `get_edit_capabilities` and inspect `write_profile`. In the recommended
+Run `uvx osm-edit-mcp doctor` in the same environment. In `full`, also call `get_edit_capabilities` and inspect `write_profile`. In the recommended
 `safe` profile, raw direct-write tools are not registered.
 
 If expert tools appear unexpectedly, remove `OSM_WRITE_PROFILE=expert` and
@@ -72,13 +72,13 @@ reconnect. Expert mode is development-API-only.
 
 Read-only inspection does not require OAuth. Production editing does.
 
-OAuth bootstrap currently runs from an existing source checkout:
+Follow the [packaged OAuth setup](MCP_CLIENT_SETUP.md#editing-authentication).
+Use the same OS account, keyring and private file as the MCP client.
 
 ```bash
-uv sync --locked --extra dev
-install -m 600 .env.example .env
-export OSM_EDIT_MCP_ENV_FILE="$PWD/.env"
-uv run python oauth_auth.py --dev
+export OSM_EDIT_MCP_ENV_FILE=/absolute/path/to/private-dev.env
+uvx osm-edit-mcp auth --dev
+uvx osm-edit-mcp doctor --strict
 ```
 
 Use a separate OAuth application for production. Never paste tokens into an
@@ -108,9 +108,16 @@ Do not bypass a failed gate by enabling raw write tools.
 
 ## A preview resource does not open
 
-Some hosts do not render `ui://` resources. Inspect the returned
-`current_geojson` and `proposed_geojson` fields instead. Lack of resource UI
-support does not authorize skipping review.
+Some hosts cannot render `ui://` resources. Use `get_edit_proposal` for a
+text review of a saved proposal or inspect the GeoJSON returned by the
+original preview. See [proposal states and recovery](README.md#reopen-a-saved-proposal).
+
+## An upload timed out or the MCP host restarted
+
+Do not repeat the upload. Run `list_edit_proposals` and then
+`verify_osm_edit` with the original ID, API and account. If the server
+cannot prove the exact operations from the saved response and OSM history,
+check the original changeset manually. Keep the local proposal database intact.
 
 ## Collecting a useful issue report
 

@@ -15,7 +15,7 @@ In a local terminal, register the released server:
 hermes mcp add osm-places --command uvx --connect-timeout 120 \
   --env OSM_TOOL_PROFILE=discovery \
   --env OSM_OVERPASS_URL=https://overpass.nextgis.com/api/interpreter \
-  --args --from osm-edit-mcp==0.2.2 osm-edit-mcp
+  --args --from osm-edit-mcp==0.9.0 osm-edit-mcp
 ```
 
 Keep `--args` last: subsequent flags are passed to the server command. The CLI
