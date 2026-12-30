@@ -50,9 +50,23 @@ uv run pytest --cov=src/osm_edit_mcp
 # Run specific test file
 uv run pytest tests/test_config.py
 
-# Run integration tests
-uv run python test_comprehensive.py
+# Check the MCP command, profiles and a synthetic preview without writing to OSM
+uv run --locked python scripts/smoke_test_mcp_package.py --command osm-edit-mcp
 ```
+
+### Live development checks
+
+**This optional command creates real test nodes on the official OSM development
+API.** Use a dedicated development account with write access only when you
+intend to create the test data. Standard installation checks use the offline
+commands above.
+
+```bash
+uv run --locked python test_comprehensive.py --allow-dev-writes
+```
+
+The suite uses a single changeset and attempts to close it even after an
+error. If interrupted, inspect the development account before running it again.
 
 ### Browser checks for interactive reviews
 
